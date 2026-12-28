@@ -24,6 +24,7 @@ Owns everything under `cli/`. The API is owned by `../app/`, and described in `.
 ## Feature Map
 - **Commands** — what each command does and prints. Start: `main.go`. Files: `main_test.go`.
 - **Statistics** — visits, errors, and what the app needs. Start: `stats.go`. Files: `main.go`, `main_test.go`.
+- **Logs** — what happened, also live. Start: `logs.go`. Files: `main.go`, `main_test.go`.
 - **Connection** — the login file, requests, and the answers of the API. Start: `client.go`. Files: `main_test.go`.
 
 ## Child DOX Index

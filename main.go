@@ -38,9 +38,11 @@ const usage = `ldh manages a phone that runs LazyDroidHost.
 
   ldh stats [site]                 Visits and errors, and what the app needs
   ldh clear-stats [site]           Delete these numbers and start from zero
+  ldh logs [site]                  What happened to the app, or each request to a website
+  ldh clear-log [site]             Delete this log
 
-  ldh settings [name=value...]     Show or change start-with-phone, app-updates, own-domain
-                                   and statistics
+  ldh settings [name=value...]     Show or change start-with-phone, app-updates, own-domain,
+                                   statistics, app-log-days and website-log-days
   ldh token                        Enter a new token for the tunnel of your own domain
   ldh backup [file]                Save the websites and settings
   ldh restore <file>               Replace the websites and settings with a backup
@@ -51,6 +53,10 @@ A <site> is its repository, name, port or ID.
 
 Options:
   --range    With stats: 24h, 7d, 30d or 12m. Otherwise it's 24h
+  --follow   With logs: go on with what is new, until you press Ctrl+C
+  --errors   With logs: only what went wrong
+  --no-bots  With logs: leave out requests by bots
+  --lines    With logs: how many, for example --lines 500. Otherwise it's 50
   --json     Show the phone's answer as JSON
   --yes      Don't ask before removing or replacing something
   --access   With login: also ask for a Cloudflare Access service token
@@ -72,9 +78,11 @@ type app struct {
 	secret func(prompt string) (string, error)
 	pause  time.Duration
 
-	json, yes, access bool
-	span              string
-	client            *client
+	json, yes, access      bool
+	follow, errors, noBots bool
+	lines                  int
+	span                   string
+	client                 *client
 }
 
 func main() {
@@ -93,6 +101,10 @@ func (a *app) run(args []string) error {
 	flags.BoolVar(&a.yes, "yes", false, "")
 	flags.BoolVar(&a.access, "access", false, "")
 	flags.StringVar(&a.span, "range", "24h", "")
+	flags.BoolVar(&a.follow, "follow", false, "")
+	flags.BoolVar(&a.errors, "errors", false, "")
+	flags.BoolVar(&a.noBots, "no-bots", false, "")
+	flags.IntVar(&a.lines, "lines", 50, "")
 	// The flag package stops at the first word. Options may come anywhere.
 	var words []string
 	for len(args) > 0 {
@@ -134,6 +146,8 @@ func (a *app) run(args []string) error {
 		"settings":    {0, -1, a.settings},
 		"stats":       {0, 1, a.stats},
 		"clear-stats": {0, 1, a.clearStats},
+		"logs":        {0, 1, a.logs},
+		"clear-log":   {0, 1, a.clearLog},
 		"token":       {0, 0, a.token},
 		"backup":      {0, 1, a.backup},
 		"restore":     {1, 1, a.restore},
@@ -482,6 +496,9 @@ func (a *app) settings(words []string) error {
 	table := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(table, "start-with-phone\t%t\napp-updates\t%s\nown-domain\t%t\nstatistics\t%t\ntunnel token\t%s\n",
 		s.StartWithPhone, s.AppUpdates, s.OwnDomain, s.Statistics, map[bool]string{true: "saved", false: "none"}[s.HasTunnelToken])
+	if s.AppLogDays != nil && s.SiteLogDays != nil {
+		fmt.Fprintf(table, "app-log-days\t%d\nwebsite-log-days\t%d\n", *s.AppLogDays, *s.SiteLogDays)
+	}
 	return table.Flush()
 }
 
@@ -653,7 +670,8 @@ var siteNames = map[string]string{
 	"repo": "repo", "port": "port", "updates": "updates", "single-page-app": "singlePageApp",
 	"local-network": "localNetwork", "temporary-address": "temporaryAddress", "position": "position",
 }
-var settingNames = map[string]string{"start-with-phone": "startWithPhone", "app-updates": "appUpdates", "own-domain": "ownDomain", "statistics": "statistics"}
+var settingNames = map[string]string{"start-with-phone": "startWithPhone", "app-updates": "appUpdates", "own-domain": "ownDomain", "statistics": "statistics",
+	"app-log-days": "appLogDays", "website-log-days": "siteLogDays"}
 
 // fieldsOf turns words like port=8095 into the fields of a request. The phone checks the values.
 func fieldsOf(words []string, names map[string]string) (map[string]any, error) {
@@ -666,7 +684,7 @@ func fieldsOf(words []string, names map[string]string) (map[string]any, error) {
 		}
 		number, err := strconv.Atoi(value)
 		switch {
-		case (field == "port" || field == "position") && err == nil:
+		case (field == "port" || field == "position" || strings.HasSuffix(field, "Days")) && err == nil:
 			fields[field] = number
 		case field != "repo" && (value == "on" || value == "true" || value == "yes"):
 			fields[field] = true

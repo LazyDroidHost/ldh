@@ -377,3 +377,51 @@ func TestStats(t *testing.T) {
 	_, err = p.ldh("stats", "--range", "30d")
 	wantError(t, err, "too old")
 }
+
+func TestLogs(t *testing.T) {
+	p := newPhone(t)
+	request := `{"n":7,"time":1000,"kind":"request","text":"","error":true,"request":{"method":"GET","path":"/a","status":404,"bytes":1200,"ms":3.2,"country":"PH","bot":true}}`
+	event := `{"n":6,"time":900,"kind":"website","text":"v2 was\u001b[2J\ninstalled.","error":false,"request":null}`
+	p.answers["GET sites/main/log?limit=2"] = []string{`{"entries":[` + request + `],"more":true}`}
+	p.answers["GET sites/main/log?limit=1&before=7"] = []string{`{"entries":[` + event + `],"more":true}`}
+	out, err := p.ldh("logs", "blog", "--lines", "2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "404  GET /a  1.2 kB  3 ms  PH  bot\n", "  v2 was[2J\n    installed.\n")
+	if strings.Index(out, "installed") > strings.Index(out, "404") {
+		t.Errorf("the newest one isn't at the end:\n%s", out)
+	}
+
+	p.answers["GET log?limit=50&errors=true&bots=false"] = []string{`{"entries":[` + request + `],"more":false}`}
+	out, err = p.ldh("logs", "--errors", "--no-bots", "--json")
+	if err != nil || strings.TrimSpace(out) != request {
+		t.Errorf("got %q, %v", out, err)
+	}
+
+	// Goes on after an answer without anything new, and ends when the key no longer works.
+	p.answers["GET log?limit=50"] = []string{`{"entries":[` + event + `],"more":false}`}
+	p.answers["GET log?limit=1000&after=6"] = []string{`{"entries":[],"more":false}`, `{"entries":[` + request + `],"more":false}`}
+	out, err = p.ldh("logs", "--follow")
+	wantError(t, err, "There is nothing at this address.")
+	contains(t, out, "installed.", "404  GET /a")
+
+	_, err = p.ldh("logs", "--lines", "0")
+	wantError(t, err, "--lines has to be a number")
+	_, err = p.ldh("logs", "blog")
+	wantError(t, err, "too old")
+
+	p.answers["DELETE sites/main/log"] = []string{""}
+	if _, err := p.ldh("clear-log", "blog", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	p.answers["PATCH settings"] = []string{`{"appLogDays":90,"siteLogDays":0}`}
+	out, err = p.ldh("settings", "app-log-days=90", "website-log-days=0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "app-log-days      90", "website-log-days  0")
+	if want := []string{"DELETE sites/main/log", `PATCH settings {"appLogDays":90,"siteLogDays":0}`}; !slices.Equal(p.requests, want) {
+		t.Errorf("sent %q", p.requests)
+	}
+}

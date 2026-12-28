@@ -175,6 +175,8 @@ type status struct {
 type settings struct {
 	StartWithPhone, OwnDomain, HasTunnelToken, Statistics bool
 	AppUpdates                                            string
+	// Missing in versions up to beta 15.
+	AppLogDays, SiteLogDays *int
 }
 
 type site struct {
