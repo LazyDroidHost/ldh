@@ -1,0 +1,317 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const siteJSON = `{"id":"main","name":"blog","repo":"me/blog","port":8090,"updates":"ask","singlePageApp":false,"localNetwork":false,
+"temporaryAddress":false,"live":"v2","available":null,"versions":[{"id":"v2-b","tag":"v2","repo":"me/blog","installedAt":2000,"live":true},
+{"id":"v1-a","tag":"v1","repo":"me/blog","installedAt":1000,"live":false}],"addresses":[{"kind":"domain","url":"https://blog.example.com"}],
+"activity":"idle","percent":null,"checkedAt":1,"problems":[]}`
+
+const statusJSON = `{"app":{"version":"1.0.0","update":{"available":"v1.1.0","activity":"idle","problem":null,"checkedAt":1}},
+"phone":{"model":"Pixel","android":"16","batteryPercent":80,"charging":true,"batteryCelsius":30.5},
+"domain":{"state":"problem","problem":"Waiting for a network.","routes":[]},"sites":[` + siteJSON + `]}`
+
+// phone plays LazyDroidHost. answers has the answers to each request in order; the last one stays.
+type phone struct {
+	*httptest.Server
+	t        *testing.T
+	answers  map[string][]string
+	requests []string
+}
+
+func newPhone(t *testing.T) *phone {
+	p := &phone{t: t, answers: map[string][]string{"GET sites": {"[" + siteJSON + "]"}, "GET status": {statusJSON}}}
+	p.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		what := r.Method + " " + strings.TrimPrefix(r.URL.EscapedPath(), "/api/v1/")
+		if r.Method != "GET" {
+			p.requests = append(p.requests, strings.TrimSpace(what+" "+string(body)))
+		}
+		w.Header().Set("Content-Type", "application/json; charset=UTF-8")
+		if r.Header.Get("Authorization") != "Bearer good" {
+			w.WriteHeader(401)
+			io.WriteString(w, `{"error":"The key is missing or wrong."}`)
+			return
+		}
+		left := p.answers[what]
+		if len(left) == 0 {
+			w.WriteHeader(404)
+			io.WriteString(w, `{"error":"There is nothing at this address."}`)
+			return
+		}
+		if len(left) > 1 {
+			p.answers[what] = left[1:]
+		}
+		if left[0] == "" {
+			w.WriteHeader(204)
+			return
+		}
+		io.WriteString(w, left[0])
+	}))
+	t.Cleanup(p.Close)
+	return p
+}
+
+// ldh runs the program against the phone, and returns what it printed.
+func (p *phone) ldh(args ...string) (string, error) {
+	return run(p.t, "", map[string]string{"LDH_URL": p.URL, "LDH_KEY": "good"}, args...)
+}
+
+func run(t *testing.T, input string, env map[string]string, args ...string) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	a := &app{in: strings.NewReader(input), out: &out, err: io.Discard, config: filepath.Join(t.TempDir(), "x", "login.json"), env: func(name string) string { return env[name] }}
+	if file := env["config"]; file != "" {
+		a.config = file
+	}
+	a.secret = func(string) (string, error) { return env["secret"], nil }
+	err := a.run(args)
+	return out.String(), err
+}
+
+func wantError(t *testing.T, err error, text string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), text) {
+		t.Fatalf("want an error with %q, got %v", text, err)
+	}
+}
+
+func contains(t *testing.T, text string, parts ...string) {
+	t.Helper()
+	for _, part := range parts {
+		if !strings.Contains(text, part) {
+			t.Errorf("%q is missing in:\n%s", part, text)
+		}
+	}
+}
+
+func TestLogin(t *testing.T) {
+	p := newPhone(t)
+	file := filepath.Join(t.TempDir(), "ldh", "login.json")
+	env := map[string]string{"config": file, "secret": "bad"}
+	_, err := run(t, "", env, "login", p.URL+"/some/page")
+	wantError(t, err, "The key is missing or wrong.")
+	if _, err := os.Stat(file); err == nil {
+		t.Fatal("saved a wrong key")
+	}
+	_, err = run(t, "", env, "status")
+	wantError(t, err, "ldh login <address>")
+
+	env["secret"] = "good"
+	out, err := run(t, "", env, "login", p.URL+"/some/page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "Connected to Pixel")
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("others can read the key: %v", info.Mode())
+	}
+	if out, err = run(t, "", env, "status"); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "Pixel, Android 16, battery 80% and charging, 30 °C", "v1.1.0 of the app is ready", "Waiting for a network.",
+		"me/blog  v2       8090  https://blog.example.com")
+	if _, err := run(t, "", env, "logout"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = run(t, "", env, "status")
+	wantError(t, err, "ldh login <address>")
+}
+
+func TestAddresses(t *testing.T) {
+	for given, want := range map[string]string{
+		"192.168.1.50:8089": "http://192.168.1.50:8089", "localhost:8089": "http://localhost:8089", "[::1]:8089": "http://[::1]:8089",
+		"admin.example.com": "https://admin.example.com", "https://admin.example.com/x?y#z": "https://admin.example.com",
+		"http://phone.lan:8089/": "http://phone.lan:8089",
+	} {
+		c, err := newClient(login{Address: given})
+		if err != nil || c.address.String() != want {
+			t.Errorf("%s: want %s, got %v, %v", given, want, c, err)
+		}
+	}
+	for _, given := range []string{"", "ftp://x", "http://", "::"} {
+		if _, err := newClient(login{Address: given}); err == nil {
+			t.Errorf("%q should be refused", given)
+		}
+	}
+}
+
+func TestWaitsUntilInstalled(t *testing.T) {
+	p := newPhone(t)
+	step := func(activity, checked, live string) string {
+		s := strings.Replace(siteJSON, `"activity":"idle"`, `"activity":"`+activity+`"`, 1)
+		s = strings.Replace(s, `"checkedAt":1`, `"checkedAt":`+checked, 1)
+		return strings.Replace(s, `"live":"v2"`, `"live":"`+live+`"`, 1)
+	}
+	p.answers["POST sites/main/install"] = []string{siteJSON}
+	p.answers["GET sites/main"] = []string{step("idle", "1", "v2"), step("downloading", "1", "v2"), step("idle", "2", "v3")}
+	for _, name := range []string{"main", "BLOG", "me/blog", "8090"} {
+		out, err := p.ldh("install", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		contains(t, out, "blog is at v3.")
+	}
+
+	p.answers["GET sites/main"] = []string{strings.Replace(step("idle", "3", "v2"), `"problems":[]`, `"problems":["v3 was refused."]`, 1)}
+	_, err := p.ldh("install", "main")
+	wantError(t, err, "v3 was refused.")
+	_, err = p.ldh("install", "nothing")
+	wantError(t, err, `no website "nothing"`)
+}
+
+func TestAdd(t *testing.T) {
+	p := newPhone(t)
+	p.answers["POST sites"] = []string{strings.Replace(siteJSON, `"checkedAt":1`, `"checkedAt":null`, 1)}
+	p.answers["GET sites/main"] = []string{p.answers["POST sites"][0], siteJSON}
+	if _, err := p.ldh("add", "me/blog", "port=8095", "updates=off", "local-network=on"); err != nil {
+		t.Fatal(err)
+	}
+	want := `POST sites {"localNetwork":true,"port":8095,"repo":"me/blog","updates":"off"}`
+	if !slices.Equal(p.requests, []string{want}) {
+		t.Errorf("sent %q", p.requests)
+	}
+	for _, word := range []string{"port", "colour=red", "=x"} {
+		_, err := p.ldh("add", "me/blog", word)
+		wantError(t, err, "isn't a setting with a value")
+	}
+}
+
+func TestRollback(t *testing.T) {
+	p := newPhone(t)
+	back := strings.NewReplacer(`"live":true`, `"live":false`, `"live":false`, `"live":true`).Replace(siteJSON)
+	p.answers["POST sites/main/versions/v1-a/activate"] = []string{siteJSON}
+	for _, args := range [][]string{{"rollback", "blog"}, {"rollback", "blog", "v1"}} {
+		p.answers["GET sites"] = []string{"[" + siteJSON + "]", "[" + siteJSON + "]", "[" + back + "]"}
+		out, err := p.ldh(args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		contains(t, out, "blog is at v1.")
+	}
+	p.answers["GET sites/main"] = []string{siteJSON}
+	p.answers["GET sites"] = []string{"[" + strings.Replace(back, `"repo":"me/blog","installedAt":2000`, `"repo":"me/old","installedAt":2000`, 1) + "]"}
+	out, err := p.ldh("show", "blog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "v2 of me/old, installed", "v1, installed")
+	_, err = p.ldh("rollback", "blog")
+	wantError(t, err, "doesn't have that version")
+}
+
+func TestRemoveAsks(t *testing.T) {
+	p := newPhone(t)
+	p.answers["DELETE sites/main"] = []string{""}
+	env := map[string]string{"LDH_URL": p.URL, "LDH_KEY": "good"}
+	for input, text := range map[string]string{"": "Use --yes", "n\n": "nothing changed", "\n": "nothing changed"} {
+		_, err := run(t, input, env, "remove", "blog")
+		wantError(t, err, text)
+	}
+	if len(p.requests) > 0 {
+		t.Fatalf("sent %q", p.requests)
+	}
+	if _, err := run(t, "y\n", env, "remove", "blog"); err != nil {
+		t.Error(err)
+	}
+	if _, err := p.ldh("remove", "--yes", "blog"); err != nil {
+		t.Error(err)
+	}
+	if len(p.requests) != 2 {
+		t.Errorf("sent %q", p.requests)
+	}
+}
+
+func TestSettingsAndBackup(t *testing.T) {
+	p := newPhone(t)
+	p.answers["PATCH settings"] = []string{`{"startWithPhone":true,"appUpdates":"off","ownDomain":false,"hasTunnelToken":true}`}
+	out, err := p.ldh("settings", "app-updates=off", "own-domain=off")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "tunnel token      saved")
+	p.answers["GET backup"] = []string{`{"app":"LazyDroidHost"}`}
+	p.answers["PUT backup"] = []string{"[]"}
+	file := filepath.Join(t.TempDir(), "backup.json")
+	if _, err := p.ldh("backup", file); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.ldh("restore", file, "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`PATCH settings {"appUpdates":"off","ownDomain":false}`, `PUT backup {"app":"LazyDroidHost"}`}
+	if !slices.Equal(p.requests, want) {
+		t.Errorf("sent %q", p.requests)
+	}
+}
+
+func TestUpdate(t *testing.T) {
+	p := newPhone(t)
+	p.answers["POST app/check"] = []string{"{}"}
+	p.answers["POST app/install"] = []string{"{}"}
+	checked := strings.Replace(statusJSON, `"checkedAt":1}},`, `"checkedAt":2}},`, 1)
+	p.answers["GET status"] = []string{statusJSON, statusJSON, checked, checked, strings.Replace(checked, `"version":"1.0.0"`, `"version":"1.1.0"`, 1)}
+	out, err := p.ldh("update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "LazyDroidHost 1.1.0 is running.")
+	p.answers["GET status"] = []string{statusJSON, strings.Replace(checked, `"available":"v1.1.0"`, `"available":null`, 1)}
+	if out, err = p.ldh("update"); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "1.0.0 is the newest version.")
+}
+
+func TestCloudflareAccess(t *testing.T) {
+	stranger := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { t.Errorf("the key went to %s", r.URL) }))
+	defer stranger.Close()
+	var id string
+	access := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id = r.Header.Get("CF-Access-Client-Id"); r.Header.Get("CF-Access-Client-Secret") == "s" {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, statusJSON)
+			return
+		}
+		http.Redirect(w, r, stranger.URL+"/team.cloudflareaccess.com/login", http.StatusFound)
+	}))
+	defer access.Close()
+	env := map[string]string{"LDH_URL": access.URL, "LDH_KEY": "good"}
+	_, err := run(t, "", env, "status")
+	wantError(t, err, "ldh login --access")
+	env["LDH_ACCESS_ID"], env["LDH_ACCESS_SECRET"] = "i", "s"
+	if _, err := run(t, "", env, "status"); err != nil || id != "i" {
+		t.Errorf("%v, ID %q", err, id)
+	}
+}
+
+func TestJSONAndMistakes(t *testing.T) {
+	p := newPhone(t)
+	out, err := p.ldh("status", "--json")
+	if err != nil || !json.Valid([]byte(out)) {
+		t.Errorf("%v: %s", err, out)
+	}
+	for text, args := range map[string][]string{"no command": {"fly"}, "needs other words": {"show"}, "not defined": {"status", "--fast"}} {
+		_, err := p.ldh(args...)
+		wantError(t, err, text)
+	}
+	if out, err := run(t, "", nil); err != nil || !strings.Contains(out, "ldh login") {
+		t.Errorf("no help: %v", err)
+	}
+}
