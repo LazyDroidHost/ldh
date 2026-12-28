@@ -166,12 +166,15 @@ type status struct {
 		State   string
 		Problem *string
 	}
-	Sites []site
+	Settings settings
+	Sites    []site
+	// Missing in versions up to beta 13, and if the phone doesn't say.
+	Usage *needed
 }
 
 type settings struct {
-	StartWithPhone, OwnDomain, HasTunnelToken bool
-	AppUpdates                                string
+	StartWithPhone, OwnDomain, HasTunnelToken, Statistics bool
+	AppUpdates                                            string
 }
 
 type site struct {
@@ -183,12 +186,14 @@ type site struct {
 	Addresses                                     []struct{ Kind, URL string }
 	CheckedAt                                     *int64
 	Problems                                      []string
+	Last24h                                       struct{ Visitors int64 }
 }
 
 type siteVersion struct {
 	ID, Tag, Repo string
 	InstalledAt   int64
 	Live          bool
+	Bytes         *int64
 }
 
 // title is the tag, with the repository if that isn't the website's current one.

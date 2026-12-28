@@ -35,7 +35,7 @@ func newPhone(t *testing.T) *phone {
 	p := &phone{t: t, answers: map[string][]string{"GET sites": {"[" + siteJSON + "]"}, "GET status": {statusJSON}}}
 	p.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		what := r.Method + " " + strings.TrimPrefix(r.URL.EscapedPath(), "/api/v1/")
+		what := r.Method + " " + strings.TrimPrefix(r.URL.RequestURI(), "/api/v1/")
 		if r.Method != "GET" {
 			p.requests = append(p.requests, strings.TrimSpace(what+" "+string(body)))
 		}
@@ -314,4 +314,55 @@ func TestJSONAndMistakes(t *testing.T) {
 	if out, err := run(t, "", nil); err != nil || !strings.Contains(out, "ldh login") {
 		t.Errorf("no help: %v", err)
 	}
+}
+
+const statsJSON = `{"site":null,"range":"7d","collecting":true,"total":{"requests":1234567,"visitors":1234,"views":3000,"bytes":5400000,"bots":12,"errors":3,
+"medianMs":0.4,"slowMs":1500.2,"cpuMs":10},"series":[],"pages":[{"name":"/a","count":7}],"missing":[{"name":"/gone","count":2}],
+"referrers":[{"name":"news.example.com","count":5}],"countries":[],"statuses":[],
+"sites":[{"id":"main","name":"blog","total":{"requests":1,"visitors":2,"views":3,"bytes":999}},{"id":"x","name":"shop","total":{}}]}`
+
+const usageJSON = `"usage":{"cpuPercent":2.55,"memoryBytes":180000000,"diskBytes":1500000000,"parts":[
+{"kind":"site","site":"main","cpuPercent":0.01,"memoryBytes":null,"diskBytes":3300},{"kind":"shared","site":null,"cpuPercent":2.5,"memoryBytes":180000000,"diskBytes":null}]}`
+
+func TestStats(t *testing.T) {
+	p := newPhone(t)
+	p.answers["GET stats?range=7d"] = []string{statsJSON}
+	p.answers["GET sites/main/stats?range=24h"] = []string{strings.Replace(statsJSON, `"collecting":true`, `"collecting":false`, 1)}
+	p.answers["DELETE sites/main/stats"] = []string{""}
+	p.answers["GET status"] = []string{strings.Replace(statusJSON, `"sites":`, `"settings":{"statistics":true},`+usageJSON+`,"sites":`, 1)}
+
+	out, err := p.ldh("stats", "--range", "7d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "All websites, the last 7 days", "blog     2         3           1         999 B   0       -        -",
+		"all      1,234     3,000       1.2M      5.4 MB  3       <1 ms    1.5 s", "12 of the requests came from bots.", "news.example.com  5",
+		"blog           <0.1%      -       3.3 kB", "all            2.5%       180 MB  1.5 GB")
+	if strings.Contains(out, "/gone") || strings.Contains(out, "Nothing new") {
+		t.Errorf("too much in:\n%s", out)
+	}
+	if out, err = p.ldh("stats", "blog"); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "me/blog, the last 24 hours", "PAGES\n/a  7", "NOT FOUND\n/gone  2", "ldh settings statistics=on")
+	if out, err = p.ldh("stats", "--json", "--range=7d"); err != nil || !strings.HasPrefix(out, `{"site":null`) {
+		t.Errorf("%v: %s", err, out)
+	}
+	if out, err = p.ldh("status"); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "Needs 2.5% of the processor, 180 MB of memory, 1.5 GB of storage", "VISITORS 24H")
+	_, err = p.ldh("stats", "--range", "1y")
+	wantError(t, err, "24h, 7d, 30d or 12m")
+	_, err = p.ldh("clear-stats", "blog")
+	wantError(t, err, "Use --yes")
+	if _, err = p.ldh("clear-stats", "blog", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(p.requests, []string{"DELETE sites/main/stats"}) {
+		t.Errorf("sent %q", p.requests)
+	}
+	// A phone with an older app.
+	_, err = p.ldh("stats", "--range", "30d")
+	wantError(t, err, "too old")
 }

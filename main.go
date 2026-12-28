@@ -36,7 +36,11 @@ const usage = `ldh manages a phone that runs LazyDroidHost.
                                    or temporary-address
   ldh remove <site>                Remove a website from the phone
 
-  ldh settings [name=value...]     Show or change start-with-phone, app-updates and own-domain
+  ldh stats [site]                 Visits and errors, and what the app needs
+  ldh clear-stats [site]           Delete these numbers and start from zero
+
+  ldh settings [name=value...]     Show or change start-with-phone, app-updates, own-domain
+                                   and statistics
   ldh token                        Enter a new token for the tunnel of your own domain
   ldh backup [file]                Save the websites and settings
   ldh restore <file>               Replace the websites and settings with a backup
@@ -46,6 +50,7 @@ const usage = `ldh manages a phone that runs LazyDroidHost.
 A <site> is its repository, name, port or ID.
 
 Options:
+  --range    With stats: 24h, 7d, 30d or 12m. Otherwise it's 24h
   --json     Show the phone's answer as JSON
   --yes      Don't ask before removing or replacing something
   --access   With login: also ask for a Cloudflare Access service token
@@ -68,6 +73,7 @@ type app struct {
 	pause  time.Duration
 
 	json, yes, access bool
+	span              string
 	client            *client
 }
 
@@ -86,6 +92,7 @@ func (a *app) run(args []string) error {
 	flags.BoolVar(&a.json, "json", false, "")
 	flags.BoolVar(&a.yes, "yes", false, "")
 	flags.BoolVar(&a.access, "access", false, "")
+	flags.StringVar(&a.span, "range", "24h", "")
 	// The flag package stops at the first word. Options may come anywhere.
 	var words []string
 	for len(args) > 0 {
@@ -115,20 +122,22 @@ func (a *app) run(args []string) error {
 		"logout":  {0, 0, a.logout},
 	}
 	online := map[string]command{
-		"status":   {0, 0, a.status},
-		"sites":    {0, 0, a.status},
-		"show":     {1, 1, a.show},
-		"add":      {1, -1, a.add},
-		"install":  {1, 1, a.install},
-		"check":    {1, 1, a.check},
-		"rollback": {1, 2, a.rollback},
-		"set":      {2, -1, a.set},
-		"remove":   {1, 1, a.remove},
-		"settings": {0, -1, a.settings},
-		"token":    {0, 0, a.token},
-		"backup":   {0, 1, a.backup},
-		"restore":  {1, 1, a.restore},
-		"update":   {0, 0, a.update},
+		"status":      {0, 0, a.status},
+		"sites":       {0, 0, a.status},
+		"show":        {1, 1, a.show},
+		"add":         {1, -1, a.add},
+		"install":     {1, 1, a.install},
+		"check":       {1, 1, a.check},
+		"rollback":    {1, 2, a.rollback},
+		"set":         {2, -1, a.set},
+		"remove":      {1, 1, a.remove},
+		"settings":    {0, -1, a.settings},
+		"stats":       {0, 1, a.stats},
+		"clear-stats": {0, 1, a.clearStats},
+		"token":       {0, 0, a.token},
+		"backup":      {0, 1, a.backup},
+		"restore":     {1, 1, a.restore},
+		"update":      {0, 0, a.update},
 	}
 	name, rest := words[0], words[1:]
 	found, ok := offline[name]
@@ -230,6 +239,9 @@ func (a *app) status([]string) error {
 		phone = append(phone, battery)
 	}
 	fmt.Fprintf(a.out, "%s\nLazyDroidHost %s\n", strings.Join(phone, ", "), s.App.Version)
+	if u := s.Usage; u != nil {
+		fmt.Fprintf(a.out, "Needs %s of the processor, %s of memory, %s of storage\n", percent(&u.CPUPercent), size(&u.MemoryBytes), size(&u.DiskBytes))
+	}
 	if s.App.Update.Available != nil {
 		fmt.Fprintf(a.out, "%s of the app is ready: ldh update\n", *s.App.Update.Available)
 	}
@@ -243,13 +255,22 @@ func (a *app) status([]string) error {
 		return nil
 	}
 	table := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "WEBSITE\tVERSION\tPORT\tADDRESS")
+	counted := s.Settings.Statistics
+	fmt.Fprint(table, "WEBSITE\tVERSION\tPORT\t")
+	if counted {
+		fmt.Fprint(table, "VISITORS 24H\t")
+	}
+	fmt.Fprintln(table, "ADDRESS")
 	for _, site := range s.Sites {
 		address := "-"
 		if len(site.Addresses) > 0 {
 			address = site.Addresses[0].URL
 		}
-		fmt.Fprintf(table, "%s\t%s\t%d\t%s\n", site.label(), or(site.Live, "welcome page"), site.Port, address)
+		fmt.Fprintf(table, "%s\t%s\t%d\t", site.label(), or(site.Live, "welcome page"), site.Port)
+		if counted {
+			fmt.Fprintf(table, "%s\t", count(site.Last24h.Visitors))
+		}
+		fmt.Fprintln(table, address)
 	}
 	if err := table.Flush(); err != nil {
 		return err
@@ -294,7 +315,7 @@ func (a *app) print(site site) error {
 		if v.Live {
 			live = ", live"
 		}
-		fmt.Fprintf(table, "version\t%s, installed %s%s\n", site.title(v), time.UnixMilli(v.InstalledAt).Format("2006-01-02 15:04"), live)
+		fmt.Fprintf(table, "version\t%s, installed %s%s\n", site.title(v), time.UnixMilli(v.InstalledAt).Format("2006-01-02 15:04"), bytesOf(v)+live)
 	}
 	if err := table.Flush(); err != nil {
 		return err
@@ -459,8 +480,8 @@ func (a *app) settings(words []string) error {
 		return err
 	}
 	table := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
-	fmt.Fprintf(table, "start-with-phone\t%t\napp-updates\t%s\nown-domain\t%t\ntunnel token\t%s\n",
-		s.StartWithPhone, s.AppUpdates, s.OwnDomain, map[bool]string{true: "saved", false: "none"}[s.HasTunnelToken])
+	fmt.Fprintf(table, "start-with-phone\t%t\napp-updates\t%s\nown-domain\t%t\nstatistics\t%t\ntunnel token\t%s\n",
+		s.StartWithPhone, s.AppUpdates, s.OwnDomain, s.Statistics, map[bool]string{true: "saved", false: "none"}[s.HasTunnelToken])
 	return table.Flush()
 }
 
@@ -632,7 +653,7 @@ var siteNames = map[string]string{
 	"repo": "repo", "port": "port", "updates": "updates", "single-page-app": "singlePageApp",
 	"local-network": "localNetwork", "temporary-address": "temporaryAddress",
 }
-var settingNames = map[string]string{"start-with-phone": "startWithPhone", "app-updates": "appUpdates", "own-domain": "ownDomain"}
+var settingNames = map[string]string{"start-with-phone": "startWithPhone", "app-updates": "appUpdates", "own-domain": "ownDomain", "statistics": "statistics"}
 
 // fieldsOf turns words like port=8095 into the fields of a request. The phone checks the values.
 func fieldsOf(words []string, names map[string]string) (map[string]any, error) {
