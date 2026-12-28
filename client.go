@@ -194,7 +194,11 @@ type site struct {
 		State  string
 		Runner *int
 		Signer *string
+		// From beta 18 on.
+		Trial bool
 	}
+	// Only if the web app wants to know something, and only from beta 18 on.
+	AppSettings *appSettings
 }
 
 type siteVersion struct {

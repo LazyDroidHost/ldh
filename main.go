@@ -35,6 +35,9 @@ const usage = `ldh manages a phone that runs LazyDroidHost.
   ldh set <site> name=value...     Change repo, port, updates, single-page-app, local-network,
                                    temporary-address, position, its place in the list, or runner,
                                    which one a new web app shares with others
+  ldh app-settings <site> [NAME=value | NAME ...]
+                                   What a web app wants to know. For a secret, give only its
+                                   name, and ldh asks for it. NAME= goes back to the default
   ldh remove <site>                Remove a website from the phone
 
   ldh stats [site]                 Visits and errors, and what the app needs
@@ -150,24 +153,25 @@ func (a *app) run(args []string) error {
 		"sign":    {3, 3, a.sign},
 	}
 	online := map[string]command{
-		"status":      {0, 0, a.status},
-		"sites":       {0, 0, a.status},
-		"show":        {1, 1, a.show},
-		"add":         {1, -1, a.add},
-		"install":     {1, 1, a.install},
-		"check":       {1, 1, a.check},
-		"rollback":    {1, 2, a.rollback},
-		"set":         {2, -1, a.set},
-		"remove":      {1, 1, a.remove},
-		"settings":    {0, -1, a.settings},
-		"stats":       {0, 1, a.stats},
-		"clear-stats": {0, 1, a.clearStats},
-		"logs":        {0, 1, a.logs},
-		"clear-log":   {0, 1, a.clearLog},
-		"token":       {0, 0, a.token},
-		"backup":      {0, 1, a.backup},
-		"restore":     {1, 1, a.restore},
-		"update":      {0, 0, a.update},
+		"status":       {0, 0, a.status},
+		"sites":        {0, 0, a.status},
+		"show":         {1, 1, a.show},
+		"add":          {1, -1, a.add},
+		"install":      {1, 1, a.install},
+		"check":        {1, 1, a.check},
+		"rollback":     {1, 2, a.rollback},
+		"set":          {2, -1, a.set},
+		"remove":       {1, 1, a.remove},
+		"app-settings": {1, -1, a.appSettings},
+		"settings":     {0, -1, a.settings},
+		"stats":        {0, 1, a.stats},
+		"clear-stats":  {0, 1, a.clearStats},
+		"logs":         {0, 1, a.logs},
+		"clear-log":    {0, 1, a.clearLog},
+		"token":        {0, 0, a.token},
+		"backup":       {0, 1, a.backup},
+		"restore":      {1, 1, a.restore},
+		"update":       {0, 0, a.update},
 	}
 	name, rest := words[0], words[1:]
 	found, ok := offline[name]
@@ -344,6 +348,9 @@ func (a *app) print(site site) error {
 		state := p.State
 		if p.Runner != nil && state != "needs-runner" {
 			state += fmt.Sprintf(", in Runner %d", *p.Runner)
+		}
+		if p.Trial {
+			state += ", on trial"
 		}
 		fmt.Fprintf(table, "program\t%s\n", state)
 		if p.Signer != nil {

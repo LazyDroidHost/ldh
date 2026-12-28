@@ -86,7 +86,14 @@ func TestPackFindsMistakes(t *testing.T) {
 	}{
 		"no manifest":    {"", map[string][]byte{}, "no ldh.json"},
 		"typing mistake": {`{"programm":"server"}`, map[string][]byte{"server": good}, "programm"},
-		"settings":       {`{"program":"server","settings":[{}]}`, map[string][]byte{"server": good}, "settings"},
+		"no name":        {`{"program":"server","settings":[{}]}`, map[string][]byte{"server": good}, "isn't a name"},
+		"taken name":     {`{"program":"server","settings":[{"name":"LD_PRELOAD"}]}`, map[string][]byte{"server": good}, "another meaning"},
+		"twice":          {`{"program":"server","settings":[{"name":"A"},{"name":"A"}]}`, map[string][]byte{"server": good}, "twice"},
+		"type":           {`{"program":"server","settings":[{"name":"A","type":"date"}]}`, map[string][]byte{"server": good}, "unknown type"},
+		"choices":        {`{"program":"server","settings":[{"name":"A","type":"choice"}]}`, map[string][]byte{"server": good}, "choices"},
+		"public secret":  {`{"program":"server","settings":[{"name":"A","secret":true,"default":"1234"}]}`, map[string][]byte{"server": good}, "everybody can read"},
+		"wrong default":  {`{"program":"server","settings":[{"name":"A","type":"number","default":"ten"}]}`, map[string][]byte{"server": good}, "doesn't fit"},
+		"health":         {`{"program":"server","health":"healthz"}`, map[string][]byte{"server": good}, "like /healthz"},
 		"outside":        {`{"program":"../server"}`, map[string][]byte{}, "path in the folder"},
 		"missing":        {simple, map[string][]byte{}, "no program at server"},
 		"script":         {simple, map[string][]byte{"server": []byte("#!/bin/sh")}, "isn't built for Android"},
@@ -196,4 +203,54 @@ func TestShowsTheProgram(t *testing.T) {
 	contains(t, out, "listening")
 	_, err = p.ldh("logs", "--output")
 	wantError(t, err, "needs a website")
+}
+
+func TestPackKnowsSettings(t *testing.T) {
+	folder := webApp(t, `{"program":"server","health":"/healthz","settings":[{"name":"PORT_OUT","label":"Port","type":"number","default":587},
+		{"name":"OPEN","type":"switch","default":true},{"name":"LOOK","type":"choice","choices":["light","dark"],"default":"dark"},{"name":"KEY","generate":true},{"name":"MAIL","required":true}]}`,
+		map[string][]byte{"server": good})
+	out, err := run(t, "", nil, "pack", folder, filepath.Join(t.TempDir(), "ldh-app.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "Note:") {
+		t.Error("nothing is wrong with it:", out)
+	}
+}
+
+func TestAppSettings(t *testing.T) {
+	p := newPhone(t)
+	_, err := p.ldh("app-settings", "blog")
+	wantError(t, err, "no web app with settings")
+	with := strings.Replace(siteJSON, `"problems":[]}`, `"problems":[],"appSettings":{"version":"v2","waiting":true,"settings":[
+		{"name":"MAIL","label":"Your address","type":"text","choices":[],"required":true,"secret":false,"filled":false,"value":null},
+		{"name":"LOOK","label":"Colors","type":"choice","choices":["light","dark"],"required":false,"secret":false,"filled":false,"value":"dark"},
+		{"name":"KEY","label":"Key","type":"text","choices":[],"required":false,"secret":true,"filled":true,"value":null}]}}`, 1)
+	p.answers["GET sites"] = []string{"[" + with + "]"}
+	out, err := p.ldh("app-settings", "blog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "MAIL  (needed)", "LOOK  dark", "[light, dark]", "KEY   (secret, saved)")
+
+	_, err = p.ldh("app-settings", "blog", "KEY=visible")
+	wantError(t, err, "KEY is secret")
+	_, err = p.ldh("app-settings", "blog", "OTHER=1")
+	wantError(t, err, "no setting")
+	_, err = p.ldh("app-settings", "blog", "MAIL")
+	wantError(t, err, "needs a value")
+	if len(p.requests) != 0 {
+		t.Errorf("sent %q", p.requests)
+	}
+	p.answers["PATCH sites/main/app-settings"] = []string{with}
+	env := map[string]string{"LDH_URL": p.URL, "LDH_KEY": "good", "secret": "hidden"}
+	if out, err = run(t, "", env, "app-settings", "blog", "mail=me@example.com?a=b", "LOOK=", "key"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "hidden") {
+		t.Error("shows a secret:", out)
+	}
+	if want := `PATCH sites/main/app-settings {"KEY":"hidden","LOOK":null,"MAIL":"me@example.com?a=b"}`; len(p.requests) != 1 || p.requests[0] != want {
+		t.Errorf("sent %q", p.requests)
+	}
 }

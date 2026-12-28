@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -33,8 +34,66 @@ const manifestName = "ldh.json"
 type manifest struct {
 	Name    string `json:"name"`
 	Program string `json:"program"`
-	// Later versions of the app may know them. This one refuses such a package.
-	Settings []json.RawMessage `json:"settings"`
+	// A page that says if all is well. A new version has to answer there before it stays.
+	Health   string            `json:"health"`
+	Settings []manifestSetting `json:"settings"`
+}
+
+// manifestSetting is something that the user fills in. The program gets it as an environment variable.
+type manifestSetting struct {
+	Name     string   `json:"name"`
+	Label    string   `json:"label"`
+	Help     string   `json:"help"`
+	Type     string   `json:"type"`
+	Choices  []string `json:"choices"`
+	Default  any      `json:"default"`
+	Required bool     `json:"required"`
+	Secret   bool     `json:"secret"`
+	Generate bool     `json:"generate"`
+}
+
+var (
+	settingName  = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+	takenName    = regexp.MustCompile(`^(PORT|HOST|HOME|TMPDIR|TZ|PATH|LDH_.*|LD_.*|ANDROID_.*)$`)
+	numberText   = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
+	healthPath   = regexp.MustCompile(`^/[!-~]{0,200}$`)
+	settingTypes = []string{"text", "number", "switch", "choice"}
+)
+
+// check says what the phone would refuse. The same rules are in ProgramSettings.kt.
+func (s manifestSetting) check() error {
+	kind := s.Type
+	if kind == "" {
+		kind = "text"
+	}
+	switch {
+	case !settingName.MatchString(s.Name):
+		return fmt.Errorf("%q isn't a name like SMTP_HOST", s.Name)
+	case takenName.MatchString(s.Name):
+		return fmt.Errorf("%s has another meaning already", s.Name)
+	case !slices.Contains(settingTypes, kind):
+		return fmt.Errorf("%s has the unknown type %q. There are %s", s.Name, s.Type, strings.Join(settingTypes, ", "))
+	case (kind == "choice") != (len(s.Choices) > 0) || slices.Contains(s.Choices, ""):
+		return fmt.Errorf("%s needs \"choices\" if, and only if, its type is \"choice\"", s.Name)
+	case (s.Secret || s.Generate) && kind != "text":
+		return fmt.Errorf("%s is secret, so its type has to be text", s.Name)
+	case (s.Secret || s.Generate) && s.Default != nil:
+		return fmt.Errorf("%s is secret, so it can't have a default that everybody can read", s.Name)
+	case s.Default == nil:
+		return nil
+	}
+	var text string
+	switch value := s.Default.(type) {
+	case string, bool, json.Number:
+		text = fmt.Sprint(value)
+	default:
+		return fmt.Errorf("the default of %s has to be text, a number, true or false", s.Name)
+	}
+	if text != "" && ((kind == "number" && !numberText.MatchString(text)) || (kind == "switch" && text != "true" && text != "false") ||
+		(kind == "choice" && !slices.Contains(s.Choices, text))) {
+		return fmt.Errorf("the default of %s doesn't fit its type", s.Name)
+	}
+	return nil
 }
 
 var machines = map[string]elf.Machine{"arm64-v8a": elf.EM_AARCH64, "armeabi-v7a": elf.EM_ARM}
@@ -86,12 +145,29 @@ func checkApp(folder string) (warnings []string, err error) {
 	}
 	var m manifest
 	decoder := json.NewDecoder(strings.NewReader(string(text)))
+	decoder.UseNumber()
 	decoder.DisallowUnknownFields() // Most likely a typing mistake. The phone would ignore it.
 	if err := decoder.Decode(&m); err != nil {
 		return nil, fmt.Errorf("%s: %w", manifestName, err)
 	}
-	if len(m.Settings) > 0 {
-		return nil, fmt.Errorf("%s: the app can't ask for \"settings\" yet", manifestName)
+	if len(m.Settings) > 50 {
+		return nil, fmt.Errorf("%s: more than 50 settings", manifestName)
+	}
+	names := map[string]bool{}
+	for _, setting := range m.Settings {
+		if err := setting.check(); err != nil {
+			return nil, fmt.Errorf("%s: %w", manifestName, err)
+		}
+		if names[setting.Name] {
+			return nil, fmt.Errorf("%s: %s is there twice", manifestName, setting.Name)
+		}
+		names[setting.Name] = true
+	}
+	if m.Health != "" && !healthPath.MatchString(m.Health) {
+		return nil, fmt.Errorf("%s: \"health\" has to be a path, like /healthz", manifestName)
+	}
+	if m.Health == "" {
+		warnings = append(warnings, "Without \"health\" in "+manifestName+", phones can't tell if a new version really works. They only see if it runs.")
 	}
 	if !filepath.IsLocal(m.Program) || m.Program == "." || strings.Contains(m.Program, `\`) {
 		return nil, fmt.Errorf("%s: \"program\" has to be a path in the folder, like bin/server", manifestName)
