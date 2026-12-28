@@ -1,0 +1,328 @@
+package main
+
+import (
+	"archive/zip"
+	"compress/flate"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"debug/buildinfo"
+	"debug/elf"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// For people who make web apps: a package that the phone accepts, and a signature that proves where it comes from.
+// docs/WEB-APPS.md has the rules. None of this needs a phone.
+
+const manifestName = "ldh.json"
+
+type manifest struct {
+	Name    string `json:"name"`
+	Program string `json:"program"`
+	// Later versions of the app may know them. This one refuses such a package.
+	Settings []json.RawMessage `json:"settings"`
+}
+
+var machines = map[string]elf.Machine{"arm64-v8a": elf.EM_AARCH64, "armeabi-v7a": elf.EM_ARM}
+
+func (a *app) pack(words []string) error {
+	folder, target := words[0], "ldh-app.zip"
+	if len(words) == 2 {
+		target = words[1]
+	}
+	warnings, err := checkApp(folder)
+	if err != nil {
+		return err
+	}
+	for _, warning := range warnings {
+		fmt.Fprintln(a.err, "Note:", warning)
+	}
+	// Beside the target, so half a package never looks like a whole one.
+	temp, err := os.CreateTemp(filepath.Dir(target), ".ldh-app-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp.Name())
+	count, err := writeZip(temp, folder, target)
+	if err = errors.Join(err, temp.Close()); err != nil {
+		return err
+	}
+	if err := os.Chmod(temp.Name(), 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(temp.Name(), target); err != nil {
+		return err
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return err
+	}
+	bytes := info.Size()
+	fmt.Fprintf(a.out, "%s has %d files, %s.\n", target, count, size(&bytes))
+	return nil
+}
+
+// checkApp finds what the phone would refuse, before there is a release.
+func checkApp(folder string) (warnings []string, err error) {
+	text, err := os.ReadFile(filepath.Join(folder, manifestName))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("there is no %s in %s", manifestName, folder)
+	} else if err != nil {
+		return nil, err
+	}
+	var m manifest
+	decoder := json.NewDecoder(strings.NewReader(string(text)))
+	decoder.DisallowUnknownFields() // Most likely a typing mistake. The phone would ignore it.
+	if err := decoder.Decode(&m); err != nil {
+		return nil, fmt.Errorf("%s: %w", manifestName, err)
+	}
+	if len(m.Settings) > 0 {
+		return nil, fmt.Errorf("%s: the app can't ask for \"settings\" yet", manifestName)
+	}
+	if !filepath.IsLocal(m.Program) || m.Program == "." || strings.Contains(m.Program, `\`) {
+		return nil, fmt.Errorf("%s: \"program\" has to be a path in the folder, like bin/server", manifestName)
+	}
+	found := 0
+	for abi, machine := range machines {
+		path := filepath.Join(folder, strings.ReplaceAll(m.Program, "{abi}", abi))
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		more, kind, err := checkProgram(path)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if strings.Contains(m.Program, "{abi}") && kind != machine {
+			return nil, fmt.Errorf("%s is for another kind of processor than its folder says", path)
+		}
+		if !strings.Contains(m.Program, "{abi}") && found > 0 {
+			continue
+		}
+		found++
+		warnings = append(warnings, more...)
+		if kind == elf.EM_ARM && !strings.Contains(m.Program, "{abi}") {
+			warnings = append(warnings, "Almost all phones need a program for arm64-v8a. This one is only for armeabi-v7a.")
+		}
+	}
+	if found == 0 {
+		return nil, fmt.Errorf("there is no program at %s", strings.ReplaceAll(m.Program, "{abi}", "arm64-v8a"))
+	}
+	return warnings, nil
+}
+
+const notAndroid = "it isn't built for Android. For Go: CGO_ENABLED=1 GOOS=android GOARCH=arm64, with the Android NDK. For Rust: --target aarch64-linux-android"
+
+func checkProgram(path string) (warnings []string, kind elf.Machine, err error) {
+	file, err := elf.Open(path)
+	if err != nil {
+		return nil, 0, errors.New(notAndroid)
+	}
+	defer file.Close()
+	interpreter := ""
+	for _, part := range file.Progs {
+		if part.Type == elf.PT_INTERP {
+			text, _ := io.ReadAll(part.Open())
+			interpreter = strings.TrimRight(string(text), "\x00")
+		}
+	}
+	if file.Type != elf.ET_DYN || !strings.HasPrefix(interpreter, "/system/bin/linker") {
+		return nil, 0, errors.New(notAndroid)
+	}
+	if file.Machine != elf.EM_AARCH64 && file.Machine != elf.EM_ARM {
+		return nil, 0, fmt.Errorf("it's for %s. Phones need arm64-v8a or armeabi-v7a", file.Machine)
+	}
+	if info, err := buildinfo.ReadFile(path); err == nil {
+		for _, setting := range info.Settings {
+			if setting.Key == "CGO_ENABLED" && setting.Value == "0" {
+				warnings = append(warnings, "This Go program is built with CGO_ENABLED=0. On Android, it can't look up names like github.com.")
+			}
+		}
+	}
+	for _, part := range file.Progs {
+		if part.Type == elf.PT_LOAD && file.Machine == elf.EM_AARCH64 && part.Align < 16384 {
+			warnings = append(warnings, "Some newer phones can't start this program, because it isn't aligned for memory pages of 16 KB. A current Android NDK does that.")
+			break
+		}
+	}
+	return warnings, file.Machine, nil
+}
+
+func writeZip(out io.Writer, folder, target string) (count int, err error) {
+	z := zip.NewWriter(out)
+	z.RegisterCompressor(zip.Deflate, func(w io.Writer) (io.WriteCloser, error) { return flate.NewWriter(w, flate.BestCompression) })
+	skip, _ := filepath.Abs(target)
+	err = filepath.WalkDir(folder, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || path == folder {
+			return err
+		}
+		if entry.Name() == ".DS_Store" || entry.Name() == ".git" {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if full, _ := filepath.Abs(path); full == skip || full == skip+".sig" || strings.HasPrefix(entry.Name(), ".ldh-app-") {
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("%s is a link or something else that isn't a file", path)
+		}
+		name, err := filepath.Rel(folder, path)
+		if err != nil {
+			return err
+		}
+		// The same time everywhere, so the same files make the same package.
+		header := &zip.FileHeader{Name: filepath.ToSlash(name), Method: zip.Deflate, Modified: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)}
+		header.SetMode(0o644)
+		w, err := z.CreateHeader(header)
+		if err != nil {
+			return err
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		count++
+		_, err = io.Copy(w, file)
+		return err
+	})
+	return count, errors.Join(err, z.Close())
+}
+
+// Signing
+
+func (a *app) keyFile() string {
+	if a.key != "" {
+		return a.key
+	}
+	return filepath.Join(filepath.Dir(a.config), "signing-key.pem")
+}
+
+func (a *app) newKey([]string) error {
+	path := a.keyFile()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	private, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	// Never replaces one: phones only accept updates with the key that they know.
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("there already is a key in %s. For another one, choose a file with --key", path)
+	} else if err != nil {
+		return err
+	}
+	if err := errors.Join(pem.Encode(file, &pem.Block{Type: "PRIVATE KEY", Bytes: private}), file.Close()); err != nil {
+		return err
+	}
+	_, print, err := public(key)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(a.out, "The key is in %s\nFingerprint: %s\n", path, print)
+	fmt.Fprintln(a.err, "Keep a copy in a safe place, such as a password manager. Without it, phones refuse your next versions.\nWhoever has it can publish web apps in your name.")
+	return nil
+}
+
+func (a *app) readKey() (*ecdsa.PrivateKey, error) {
+	text, from := a.env("LDH_SIGNING_KEY"), "LDH_SIGNING_KEY"
+	if text == "" || a.key != "" {
+		from = a.keyFile()
+		read, err := os.ReadFile(from)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("there is no key in %s. Create one: ldh new-key", from)
+		} else if err != nil {
+			return nil, err
+		}
+		text = string(read)
+	}
+	// Errors never say what is in it.
+	if block, _ := pem.Decode([]byte(text)); block != nil {
+		if parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+			if key, ok := parsed.(*ecdsa.PrivateKey); ok && key.Curve == elliptic.P256() {
+				return key, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("%s has no key from ldh new-key", from)
+}
+
+func public(key *ecdsa.PrivateKey) (encoded []byte, fingerprint string, err error) {
+	encoded, err = x509.MarshalPKIXPublicKey(&key.PublicKey)
+	sum := sha256.Sum256(encoded)
+	return encoded, hex.EncodeToString(sum[:]), err
+}
+
+var repoShape = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
+
+// message is what gets signed. ProgramSignature.kt in the app has the same.
+func message(repo, tag, sum string) []byte {
+	return []byte("LazyDroidHost web app 1\n" + strings.ToLower(repo) + "\n" + tag + "\n" + sum + "\n")
+}
+
+func (a *app) sign(words []string) error {
+	path, repo, tag := words[0], words[1], words[2]
+	if !repoShape.MatchString(repo) {
+		return fmt.Errorf("%q isn't a repository like owner/repo", repo)
+	}
+	if filepath.Base(path) != "ldh-app.zip" {
+		return errors.New("the file has to be called ldh-app.zip, or phones don't find it")
+	}
+	key, err := a.readKey()
+	if err != nil {
+		return err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return err
+	}
+	sum := sha256.Sum256(message(repo, tag, hex.EncodeToString(hash.Sum(nil))))
+	signature, err := ecdsa.SignASN1(rand.Reader, key, sum[:])
+	if err != nil {
+		return err
+	}
+	encoded, print, err := public(key)
+	if err != nil {
+		return err
+	}
+	text, err := json.MarshalIndent(map[string]string{
+		"key": base64.StdEncoding.EncodeToString(encoded), "signature": base64.StdEncoding.EncodeToString(signature),
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(path+".sig", append(text, '\n'), 0o644); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.out, "%s.sig is for %s of %s.\nFingerprint: %s\n", path, tag, repo, print)
+	return nil
+}

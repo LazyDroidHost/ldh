@@ -65,7 +65,9 @@ func (a *app) logs(words []string) error {
 		if err != nil {
 			return err
 		}
-		path = "sites/" + site.ID + "/log"
+		path = "sites/" + site.ID + "/" + a.logName()
+	} else if a.output {
+		return errors.New("--output needs a website. See ldh help")
 	}
 	filter := ""
 	if a.errors {
@@ -125,6 +127,14 @@ func (a *app) logs(words []string) error {
 	}
 }
 
+// logName is that of a website itself, or of what its program prints.
+func (a *app) logName() string {
+	if a.output {
+		return "output"
+	}
+	return "log"
+}
+
 func (a *app) logPage(path string) ([]json.RawMessage, bool, error) {
 	var page struct {
 		Entries []json.RawMessage
@@ -163,7 +173,9 @@ func (a *app) clearLog(words []string) error {
 		if err != nil {
 			return err
 		}
-		path, what = "sites/"+site.ID+"/log", site.label()
+		path, what = "sites/"+site.ID+"/"+a.logName(), site.label()
+	} else if a.output {
+		return errors.New("--output needs a website. See ldh help")
 	}
 	if err := a.confirm("Delete the log of " + what + "?"); err != nil {
 		return err

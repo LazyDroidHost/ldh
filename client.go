@@ -189,6 +189,12 @@ type site struct {
 	CheckedAt                                     *int64
 	Problems                                      []string
 	Last24h                                       struct{ Visitors int64 }
+	// Only for a web app with a program, and only from beta 17 on.
+	Program *struct {
+		State  string
+		Runner *int
+		Signer *string
+	}
 }
 
 type siteVersion struct {

@@ -33,7 +33,8 @@ const usage = `ldh manages a phone that runs LazyDroidHost.
   ldh check <site>                 Only look for a new release
   ldh rollback <site> [version]    Go live with another version, or else the one before
   ldh set <site> name=value...     Change repo, port, updates, single-page-app, local-network,
-                                   temporary-address or position, its place in the list
+                                   temporary-address, position, its place in the list, or runner,
+                                   which one a new web app shares with others
   ldh remove <site>                Remove a website from the phone
 
   ldh stats [site]                 Visits and errors, and what the app needs
@@ -49,6 +50,12 @@ const usage = `ldh manages a phone that runs LazyDroidHost.
   ldh update                       Update the app on the phone
   ldh version                      The version of this program
 
+For those who make web apps with a program:
+  ldh new-key                      Create the key that proves that new versions come from you
+  ldh pack <folder> [file]         Check a web app, and pack it into ldh-app.zip
+  ldh sign <file> <owner/repo> <version>
+                                   Sign an ldh-app.zip for one release
+
 A <site> is its repository, name, port or ID.
 
 Options:
@@ -57,12 +64,14 @@ Options:
   --errors   With logs: only what went wrong
   --no-bots  With logs: leave out requests by bots
   --lines    With logs: how many, for example --lines 500. Otherwise it's 50
+  --output   With logs and clear-log: what the program of a web app has printed
+  --key      With new-key and sign: the file with the key
   --json     Show the phone's answer as JSON
   --yes      Don't ask before removing or replacing something
   --access   With login: also ask for a Cloudflare Access service token
 
 Instead of a login, for example in a script, set LDH_URL and LDH_KEY, and for Cloudflare Access
-LDH_ACCESS_ID and LDH_ACCESS_SECRET.
+LDH_ACCESS_ID and LDH_ACCESS_SECRET. Instead of a file with the key, set LDH_SIGNING_KEY.
 
 Guide: https://github.com/LazyDroidHost/lazy-droid-hosting/blob/main/docs/ADMIN.md
 `
@@ -80,7 +89,9 @@ type app struct {
 
 	json, yes, access      bool
 	follow, errors, noBots bool
+	output                 bool
 	lines                  int
+	key                    string
 	span                   string
 	client                 *client
 }
@@ -105,6 +116,8 @@ func (a *app) run(args []string) error {
 	flags.BoolVar(&a.errors, "errors", false, "")
 	flags.BoolVar(&a.noBots, "no-bots", false, "")
 	flags.IntVar(&a.lines, "lines", 50, "")
+	flags.BoolVar(&a.output, "output", false, "")
+	flags.StringVar(&a.key, "key", "", "")
 	// The flag package stops at the first word. Options may come anywhere.
 	var words []string
 	for len(args) > 0 {
@@ -132,6 +145,9 @@ func (a *app) run(args []string) error {
 		"version": {0, 0, func([]string) error { _, err := fmt.Fprintln(a.out, version); return err }},
 		"login":   {1, 1, a.login},
 		"logout":  {0, 0, a.logout},
+		"new-key": {0, 0, a.newKey},
+		"pack":    {1, 2, a.pack},
+		"sign":    {3, 3, a.sign},
 	}
 	online := map[string]command{
 		"status":      {0, 0, a.status},
@@ -323,6 +339,16 @@ func (a *app) print(site site) error {
 		or(site.Repo, "-"), site.ID, site.Port, site.Updates, site.SinglePageApp, site.LocalNetwork, site.TemporaryAddress)
 	for _, address := range site.Addresses {
 		fmt.Fprintf(table, "address\t%s\n", address.URL)
+	}
+	if p := site.Program; p != nil {
+		state := p.State
+		if p.Runner != nil && state != "needs-runner" {
+			state += fmt.Sprintf(", in Runner %d", *p.Runner)
+		}
+		fmt.Fprintf(table, "program\t%s\n", state)
+		if p.Signer != nil {
+			fmt.Fprintf(table, "signed with\t%s\n", *p.Signer)
+		}
 	}
 	for _, v := range site.Versions {
 		live := ""
@@ -668,7 +694,7 @@ func or(text *string, otherwise string) string {
 // What people type, and what the API calls it.
 var siteNames = map[string]string{
 	"repo": "repo", "port": "port", "updates": "updates", "single-page-app": "singlePageApp",
-	"local-network": "localNetwork", "temporary-address": "temporaryAddress", "position": "position",
+	"local-network": "localNetwork", "temporary-address": "temporaryAddress", "position": "position", "runner": "runner",
 }
 var settingNames = map[string]string{"start-with-phone": "startWithPhone", "app-updates": "appUpdates", "own-domain": "ownDomain", "statistics": "statistics",
 	"app-log-days": "appLogDays", "website-log-days": "siteLogDays"}
@@ -684,7 +710,7 @@ func fieldsOf(words []string, names map[string]string) (map[string]any, error) {
 		}
 		number, err := strconv.Atoi(value)
 		switch {
-		case (field == "port" || field == "position" || strings.HasSuffix(field, "Days")) && err == nil:
+		case (field == "port" || field == "position" || field == "runner" || strings.HasSuffix(field, "Days")) && err == nil:
 			fields[field] = number
 		case field != "repo" && (value == "on" || value == "true" || value == "yes"):
 			fields[field] = true
