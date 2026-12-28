@@ -32,8 +32,8 @@ const usage = `ldh manages a phone that runs LazyDroidHost.
   ldh install <site>               Install the newest release now
   ldh check <site>                 Only look for a new release
   ldh rollback <site> [version]    Go live with another version, or else the one before
-  ldh set <site> name=value...     Change repo, port, updates, single-page-app, local-network
-                                   or temporary-address
+  ldh set <site> name=value...     Change repo, port, updates, single-page-app, local-network,
+                                   temporary-address or position, its place in the list
   ldh remove <site>                Remove a website from the phone
 
   ldh stats [site]                 Visits and errors, and what the app needs
@@ -651,7 +651,7 @@ func or(text *string, otherwise string) string {
 // What people type, and what the API calls it.
 var siteNames = map[string]string{
 	"repo": "repo", "port": "port", "updates": "updates", "single-page-app": "singlePageApp",
-	"local-network": "localNetwork", "temporary-address": "temporaryAddress",
+	"local-network": "localNetwork", "temporary-address": "temporaryAddress", "position": "position",
 }
 var settingNames = map[string]string{"start-with-phone": "startWithPhone", "app-updates": "appUpdates", "own-domain": "ownDomain", "statistics": "statistics"}
 
@@ -666,7 +666,7 @@ func fieldsOf(words []string, names map[string]string) (map[string]any, error) {
 		}
 		number, err := strconv.Atoi(value)
 		switch {
-		case field == "port" && err == nil:
+		case (field == "port" || field == "position") && err == nil:
 			fields[field] = number
 		case field != "repo" && (value == "on" || value == "true" || value == "yes"):
 			fields[field] = true

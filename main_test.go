@@ -193,6 +193,17 @@ func TestAdd(t *testing.T) {
 	}
 }
 
+func TestMovesAWebsite(t *testing.T) {
+	p := newPhone(t)
+	p.answers["PATCH sites/main"] = []string{siteJSON}
+	if _, err := p.ldh("set", "blog", "position=2"); err != nil {
+		t.Fatal(err)
+	}
+	if want := `PATCH sites/main {"position":2}`; !slices.Equal(p.requests, []string{want}) {
+		t.Errorf("sent %q", p.requests)
+	}
+}
+
 func TestRollback(t *testing.T) {
 	p := newPhone(t)
 	back := strings.NewReplacer(`"live":true`, `"live":false`, `"live":false`, `"live":true`).Replace(siteJSON)
