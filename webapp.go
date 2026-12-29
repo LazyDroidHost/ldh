@@ -27,7 +27,7 @@ import (
 )
 
 // For people who make web apps: a package that the phone accepts, and a signature that proves where it comes from.
-// docs/WEB-APPS.md has the rules. None of this needs a phone.
+// docs/WEB-APPS.md in the app's repository has the rules. None of this needs a phone.
 
 const manifestName = "ldh.json"
 
@@ -60,7 +60,7 @@ var (
 	settingTypes = []string{"text", "number", "switch", "choice"}
 )
 
-// check says what the phone would refuse. The same rules are in ProgramSettings.kt.
+// check says what the phone would refuse. The same rules are in ProgramSettings.kt in the app.
 func (s manifestSetting) check() error {
 	kind := s.Type
 	if kind == "" {
@@ -169,7 +169,7 @@ func checkApp(folder string) (warnings []string, err error) {
 	if m.Health == "" {
 		warnings = append(warnings, "Without \"health\" in "+manifestName+", phones can't tell if a new version really works. They only see if it runs.")
 	}
-	if !filepath.IsLocal(m.Program) || m.Program == "." || strings.Contains(m.Program, `\`) {
+	if !inPackage(m.Program) {
 		return nil, fmt.Errorf("%s: \"program\" has to be a path in the folder, like bin/server", manifestName)
 	}
 	found := 0
@@ -198,6 +198,16 @@ func checkApp(folder string) (warnings []string, err error) {
 		return nil, fmt.Errorf("there is no program at %s", strings.ReplaceAll(m.Program, "{abi}", "arm64-v8a"))
 	}
 	return warnings, nil
+}
+
+// inPackage says if a phone finds something at path. It takes the path as it is, so even ./server is refused.
+func inPackage(path string) bool {
+	for _, part := range strings.Split(path, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return filepath.IsLocal(path) && !strings.Contains(path, `\`)
 }
 
 const notAndroid = "it isn't built for Android. For Go: CGO_ENABLED=1 GOOS=android GOARCH=arm64, with the Android NDK. For Rust: --target aarch64-linux-android"
