@@ -177,7 +177,7 @@ func (a *app) clearLog(words []string) error {
 	} else if a.output {
 		return errors.New("--output needs a website. See ldh help")
 	}
-	if err := a.confirm("Delete the log of " + what + "?"); err != nil {
+	if err := a.confirm("Delete the log of " + what + " on " + a.client.name() + "?"); err != nil {
 		return err
 	}
 	if _, err := a.client.call("DELETE", path, nil, nil); err != nil {

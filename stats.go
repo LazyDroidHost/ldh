@@ -147,7 +147,7 @@ func (a *app) clearStats(words []string) error {
 		}
 		path, what = "sites/"+site.ID+"/stats", site.label()
 	}
-	if err := a.confirm("Delete the statistics of " + what + "?"); err != nil {
+	if err := a.confirm("Delete the statistics of " + what + " on " + a.client.name() + "?"); err != nil {
 		return err
 	}
 	if _, err := a.client.call("DELETE", path, nil, nil); err != nil {

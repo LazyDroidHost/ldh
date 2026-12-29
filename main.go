@@ -23,8 +23,11 @@ var version = "dev"
 
 const usage = `ldh manages a phone that runs LazyDroidHost.
 
-  ldh login <address>              Connect to a phone, for example http://192.168.1.50:8089
-  ldh logout                       Forget the phone and its key
+  ldh login [name] <address>       Connect to a phone, for example http://192.168.1.50:8089
+  ldh phones                       The phones you are connected to
+  ldh use <phone>                  Which one the commands are for, from now on
+  ldh rename <phone> <name>        Give a phone another name
+  ldh logout [phone]               Forget the phone in use, or this one, and its key
 
   ldh status                       The phone and its websites
   ldh show <site>                  One website, with its versions
@@ -59,9 +62,10 @@ For those who make web apps with a program:
   ldh sign <file> <owner/repo> <version>
                                    Sign an ldh-app.zip for one release
 
-A <site> is its repository, name, port or ID.
+A <site> is its repository, name, port or ID. A <phone> is its name, or its address if it has none.
 
 Options:
+  --phone    Only this command is for another phone: ldh --phone attic status
   --range    With stats: 24h, 7d, 30d or 12m. Otherwise it's 24h
   --follow   With logs: go on with what is new, until you press Ctrl+C
   --errors   With logs: only what went wrong
@@ -95,6 +99,7 @@ type app struct {
 	output                 bool
 	lines                  int
 	key                    string
+	phone                  string
 	span                   string
 	client                 *client
 }
@@ -121,6 +126,13 @@ func (a *app) run(args []string) error {
 	flags.IntVar(&a.lines, "lines", 50, "")
 	flags.BoolVar(&a.output, "output", false, "")
 	flags.StringVar(&a.key, "key", "", "")
+	flags.Func("phone", "", func(name string) error {
+		// Such as --phone "$PHONE" in a script. Without this, the command would be for the phone in use.
+		if a.phone = name; name == "" {
+			return errors.New("the name is missing")
+		}
+		return nil
+	})
 	// The flag package stops at the first word. Options may come anywhere.
 	var words []string
 	for len(args) > 0 {
@@ -146,8 +158,11 @@ func (a *app) run(args []string) error {
 	offline := map[string]command{
 		"help":    {0, -1, func([]string) error { _, err := fmt.Fprint(a.out, usage); return err }},
 		"version": {0, 0, func([]string) error { _, err := fmt.Fprintln(a.out, version); return err }},
-		"login":   {1, 1, a.login},
-		"logout":  {0, 0, a.logout},
+		"login":   {1, 2, a.login},
+		"phones":  {0, 0, a.phones},
+		"use":     {1, 1, a.use},
+		"rename":  {2, 2, a.rename},
+		"logout":  {0, 1, a.logout},
 		"new-key": {0, 0, a.newKey},
 		"pack":    {1, 2, a.pack},
 		"sign":    {3, 3, a.sign},
@@ -183,6 +198,9 @@ func (a *app) run(args []string) error {
 	if len(rest) < found.min || (found.max >= 0 && len(rest) > found.max) {
 		return fmt.Errorf("%q needs other words after it. See ldh help", name)
 	}
+	if _, ok := offline[name]; ok && a.phone != "" && name != "logout" && name != "help" {
+		return fmt.Errorf("--phone doesn't go with %q. See ldh help", name)
+	}
 	if _, ok := online[name]; ok {
 		c, err := a.connect()
 		if err != nil {
@@ -191,60 +209,6 @@ func (a *app) run(args []string) error {
 		a.client = c
 	}
 	return found.run(rest)
-}
-
-func (a *app) connect() (*client, error) {
-	if address := a.env("LDH_URL"); address != "" {
-		return newClient(login{address, a.env("LDH_KEY"), a.env("LDH_ACCESS_ID"), a.env("LDH_ACCESS_SECRET")})
-	}
-	l, err := readLogin(a.config)
-	if err != nil {
-		return nil, err
-	}
-	return newClient(l)
-}
-
-func (a *app) login(words []string) error {
-	l := login{Address: words[0]}
-	c, err := newClient(l)
-	if err != nil {
-		return err
-	}
-	if c.address.Scheme == "http" && !isLoopback(c.address.Hostname()) {
-		fmt.Fprintln(a.err, "This connection isn't encrypted. Use it only on a network you trust.")
-	}
-	if a.access {
-		if l.AccessID, err = a.secret("Client ID of the service token: "); err != nil {
-			return err
-		}
-		if l.AccessSecret, err = a.secret("Client secret of the service token: "); err != nil {
-			return err
-		}
-	}
-	if l.Key, err = a.secret("Key from the app, under Admin page: "); err != nil {
-		return err
-	}
-	if c, err = newClient(l); err != nil {
-		return err
-	}
-	var s status
-	if _, err := c.call("GET", "status", nil, &s); err != nil {
-		return err
-	}
-	l.Address = c.address.String()
-	if err := l.write(a.config); err != nil {
-		return err
-	}
-	fmt.Fprintf(a.out, "Connected to %s, with LazyDroidHost %s. The key is saved in %s\n", s.Phone.Model, s.App.Version, a.config)
-	return nil
-}
-
-func (a *app) logout([]string) error {
-	if err := os.Remove(a.config); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	fmt.Fprintln(a.out, "Forgotten. The key still works elsewhere. To end that, create a new key in the app.")
-	return nil
 }
 
 // raw shows the phone's answer for --json, and says whether it did.
@@ -271,6 +235,9 @@ func (a *app) status([]string) error {
 			battery += fmt.Sprintf(", %.0f °C", *s.Phone.BatteryCelsius)
 		}
 		phone = append(phone, battery)
+	}
+	if name := a.client.login.Name; name != "" {
+		fmt.Fprintf(a.out, "%s: ", name)
 	}
 	fmt.Fprintf(a.out, "%s\nLazyDroidHost %s\n", strings.Join(phone, ", "), s.App.Version)
 	if u := s.Usage; u != nil {
@@ -502,13 +469,13 @@ func (a *app) remove(words []string) error {
 	if err != nil {
 		return err
 	}
-	if err := a.confirm(fmt.Sprintf("Remove %s from the phone?", site.label())); err != nil {
+	if err := a.confirm(fmt.Sprintf("Remove %s from %s?", site.label(), a.client.name())); err != nil {
 		return err
 	}
 	if _, err := a.client.call("DELETE", "sites/"+site.ID, nil, nil); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.err, "Removed %s.\n", site.label())
+	fmt.Fprintf(a.err, "Removed %s from %s.\n", site.label(), a.client.name())
 	return nil
 }
 
@@ -568,13 +535,13 @@ func (a *app) restore(words []string) error {
 	if err != nil {
 		return err
 	}
-	if err := a.confirm("Replace all websites on the phone with those in " + words[0] + "?"); err != nil {
+	if err := a.confirm("Replace all websites and settings on " + a.client.name() + " with those in " + words[0] + "?"); err != nil {
 		return err
 	}
 	if _, err := a.client.call("PUT", "backup", json.RawMessage(text), nil); err != nil {
 		return err
 	}
-	fmt.Fprintln(a.err, "Restored. The phone now downloads the websites.")
+	fmt.Fprintln(a.err, "Restored. "+a.client.name()+" now downloads the websites.")
 	return nil
 }
 
@@ -609,7 +576,7 @@ func (a *app) update([]string) error {
 	if _, err := a.client.call("POST", "app/install", nil, nil); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.err, "Updating from %s to %s. The websites are offline for a few seconds.\n", now.App.Version, *u.Available)
+	fmt.Fprintf(a.err, "Updating %s from %s to %s. The websites are offline for a few seconds.\n", a.client.name(), now.App.Version, *u.Available)
 	for end := time.Now().Add(10 * time.Minute); time.Now().Before(end); time.Sleep(a.pause) {
 		var after status
 		if _, err := a.client.call("GET", "status", nil, &after); err != nil {
@@ -649,9 +616,9 @@ func (a *app) find(name string) (site, error) {
 	case 1:
 		return found[0], nil
 	case 0:
-		return site{}, fmt.Errorf("the phone has no website %q. See ldh status", name)
+		return site{}, fmt.Errorf("%s has no website %q. See ldh status", a.client.name(), name)
 	default:
-		return site{}, fmt.Errorf("the phone has %d websites called %q. Use the port instead", len(found), name)
+		return site{}, fmt.Errorf("%s has %d websites called %q. Use the port instead", a.client.name(), len(found), name)
 	}
 }
 

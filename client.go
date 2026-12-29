@@ -11,16 +11,42 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
 
-// login is what it takes to reach a phone. It's stored in a file that only its owner can read.
+// login is what it takes to reach a phone.
 type login struct {
+	// Only if the user chose one. Everything else asks name().
+	Name         string `json:"name,omitempty"`
 	Address      string `json:"address"`
 	Key          string `json:"key"`
 	AccessID     string `json:"accessId,omitempty"`
 	AccessSecret string `json:"accessSecret,omitempty"`
+}
+
+// name is what the user calls the phone, or else its address without http://.
+func (l login) name() string {
+	if l.Name != "" {
+		return l.Name
+	}
+	if _, host, ok := strings.Cut(l.Address, "://"); ok {
+		return host
+	}
+	return l.Address
+}
+
+func (l login) isCalled(name string) bool {
+	return l.Address != "" && strings.EqualFold(l.name(), name)
+}
+
+// phones are the saved logins, in a file that only its owner can read.
+type phones struct {
+	// The phone in use, or an empty login if there is none. It's stored the way the only phone was, up to beta 19. So
+	// an older file needs no conversion, and an older ldh still finds a phone in a newer file.
+	login
+	Others []login `json:"others,omitempty"`
 }
 
 func configFile() string {
@@ -31,31 +57,95 @@ func configFile() string {
 	return filepath.Join(dir, "ldh", "login.json")
 }
 
-func readLogin(file string) (login, error) {
-	var l login
+func readPhones(file string) (phones, error) {
+	var p phones
 	text, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
-		return l, errors.New("not connected to a phone yet. Start with ldh login <address>")
+		return p, nil
 	}
 	if err == nil {
-		err = json.Unmarshal(text, &l)
+		err = json.Unmarshal(text, &p)
 	}
-	return l, err
+	if err != nil {
+		return p, fmt.Errorf("the saved phones in %s can't be read: %w", file, err)
+	}
+	return p, nil
 }
 
-func (l login) write(file string) error {
-	text, err := json.MarshalIndent(l, "", "  ")
+func (p phones) write(file string) error {
+	if len(p.all()) == 0 {
+		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	text, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return err
 	}
-	// A new file each time: an old one could have other permissions, which WriteFile would keep.
-	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+	// First a new file, which only its owner can read. If something goes wrong, the old one with all keys is still there.
+	temporary, err := os.CreateTemp(filepath.Dir(file), "login-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.WriteFile(file, append(text, '\n'), 0o600)
+	defer os.Remove(temporary.Name())
+	_, err = temporary.Write(append(text, '\n'))
+	if err := errors.Join(err, temporary.Close()); err != nil {
+		return err
+	}
+	return os.Rename(temporary.Name(), file)
+}
+
+// all has the phone in use first.
+func (p phones) all() []login {
+	if p.Address == "" {
+		return p.Others
+	}
+	return append([]login{p.login}, p.Others...)
+}
+
+var errNoPhone = errors.New("not connected to a phone yet. Start with ldh login <address>")
+
+func (p phones) inUse() (login, error) {
+	switch {
+	case p.Address != "":
+		return p.login, nil
+	case len(p.Others) > 0:
+		return login{}, errors.New("choose a phone first, with ldh use <phone>. ldh phones shows them")
+	}
+	return login{}, errNoPhone
+}
+
+// pick finds a phone by its name. An empty name never means the phone in use: it's most likely a mistake in a script.
+func (p phones) pick(name string) (login, error) {
+	for _, l := range p.all() {
+		if l.isCalled(name) {
+			return l, nil
+		}
+	}
+	if len(p.all()) == 0 {
+		return login{}, errNoPhone
+	}
+	return login{}, fmt.Errorf("there is no phone called %q. See ldh phones", name)
+}
+
+func (p *phones) forget(which func(login) bool) {
+	if which(p.login) {
+		p.login = login{}
+	}
+	p.Others = slices.DeleteFunc(p.Others, which)
+}
+
+// use makes this the phone in use. It takes the place of a saved one with the same name.
+func (p *phones) use(l login) {
+	p.forget(func(old login) bool { return old.isCalled(l.name()) })
+	if p.Address != "" {
+		p.Others = append(p.Others, p.login)
+	}
+	p.login = l
 }
 
 type client struct {
@@ -84,6 +174,14 @@ func newClient(l login) (*client, error) {
 		// The phone never redirects. Cloudflare Access does, to its login page, which must not get the key.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
+}
+
+// name is what questions and messages call the phone.
+func (c *client) name() string {
+	if c.login.Name != "" {
+		return c.login.Name
+	}
+	return c.address.Host
 }
 
 // apiError is an answer from the phone that says no.
