@@ -1,5 +1,5 @@
 {
-  "about": "Web apps that both ldh and the phone have to accept or refuse. The same file is in LazyDroidHost/lazy-droid-hosting and LazyDroidHost/ldh. Each package has a program for arm64-v8a at 'server' and at 'bin/server'.",
+  "about": "Web apps that both ldh and the phone have to accept or refuse. The same file is in LazyDroidHost/lazy-droid-host and LazyDroidHost/ldh-cli. Each package has a program for arm64-v8a at 'server' and at 'bin/server'.",
   "accepted": {
     "only a program": {"program": "server"},
     "in a folder": {"program": "bin/server", "name": "Guestbook"},
