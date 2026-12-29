@@ -222,7 +222,7 @@ When the owning doc lies inside a nested root, make the update there — but say
 
 ### Contracts
 
-- `ldh` is the command line client for the API of the LazyDroidHost app, in `LazyDroidHost/lazy-droid-hosting`. The app owns the API and describes it in its `docs/API.md`.
+- `ldh` is the command line client for the API of the LazyDroidHost app, in `LazyDroidHost/lazy-droid-host`. The app owns the API and describes it in its `docs/API.md`.
 - One file to download, nothing else to install. Only Go's standard library, and `golang.org/x/term` to hide what is typed.
 - The key and the Access secret never show up on the screen, in program arguments, or in error messages. The login file is only for its owner.
 - `login.json` has the phone in use where the only phone used to be, and the others in a list. Older files have to keep working, without a new login.

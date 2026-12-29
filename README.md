@@ -1,15 +1,15 @@
 # ldh
 
-**Manage your [LazyDroidHost](https://github.com/LazyDroidHost/lazy-droid-hosting) phone from the command line.** Add and
+**Manage your [LazyDroidHost](https://github.com/LazyDroidHost/lazy-droid-host) phone from the command line.** Add and
 update websites, go back to an older version, and see statistics and logs. `ldh` also checks, packs and signs
-[web apps](https://github.com/LazyDroidHost/lazy-droid-hosting/blob/main/docs/WEB-APPS.md).
+[web apps](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/WEB-APPS.md).
 
 > **In development**, like the app. It works with the test builds of LazyDroidHost from `v0.1.0-beta.11` on. If the app on
 > the phone is too old for a command, `ldh` says so.
 
 ## Install
 
-`ldh` is one file. Download it from the [Releases page](https://github.com/LazyDroidHost/ldh/releases):
+`ldh` is one file. Download it from the [Releases page](https://github.com/LazyDroidHost/ldh-cli/releases):
 
 | Computer | File |
 | --- | --- |
@@ -32,7 +32,7 @@ Up to `v0.1.0-beta.18`, `ldh` came with the releases of the app. To update, repl
 ## Connect
 
 First, switch on the **admin page** in the app. It shows the address and a key. The app's
-[admin guide](https://github.com/LazyDroidHost/lazy-droid-hosting/blob/main/docs/ADMIN.md) has the steps, also for a phone
+[admin guide](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/ADMIN.md) has the steps, also for a phone
 that you want to reach from anywhere.
 
 ```sh
@@ -42,7 +42,7 @@ ldh status
 
 `ldh login` saves the key in a file that only your user can read. If Cloudflare Access is in front of the phone, use
 `ldh login --access`, with a
-[service token](https://github.com/LazyDroidHost/lazy-droid-hosting/blob/main/docs/ADMIN.md#protect-it-with-cloudflare-access).
+[service token](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/ADMIN.md#protect-it-with-cloudflare-access).
 
 ## Several phones
 
@@ -93,7 +93,7 @@ ldh --phone office status
 | `ldh token` | Enters a new tunnel token |
 | `ldh backup phone.json`, `ldh restore phone.json` | Saves and restores the websites and settings |
 | `ldh update` | Updates the app |
-| `ldh new-key`, `ldh pack`, `ldh sign` | For [making a web app](https://github.com/LazyDroidHost/lazy-droid-hosting/blob/main/docs/WEB-APPS.md#making-one). They need no phone |
+| `ldh new-key`, `ldh pack`, `ldh sign` | For [making a web app](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/WEB-APPS.md#making-one). They need no phone |
 
 A website is its repository, name, port or ID. `ldh help` has the rest.
 
@@ -107,7 +107,7 @@ A website is its repository, name, port or ID. `ldh help` has the rest.
 
 For example, a release workflow can end with `ldh install blog`, so nobody waits 15 minutes for the phone to notice.
 
-To write your own program, see the [API](https://github.com/LazyDroidHost/lazy-droid-hosting/blob/main/docs/API.md).
+To write your own program, see the [API](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/API.md).
 
 ## Contributing
 

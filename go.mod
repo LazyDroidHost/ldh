@@ -1,4 +1,4 @@
-module github.com/LazyDroidHost/ldh
+module github.com/LazyDroidHost/ldh-cli
 
 go 1.26.0
 
