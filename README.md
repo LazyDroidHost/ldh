@@ -44,10 +44,33 @@ ldh status
 `ldh login --access`, with a
 [service token](https://github.com/LazyDroidHost/lazy-droid-hosting/blob/main/docs/ADMIN.md#protect-it-with-cloudflare-access).
 
+## Several phones
+
+Give each phone a name when you connect to it. The newest one is in use: all commands are for that phone, until you
+choose another one.
+
+```sh
+ldh login attic http://192.168.1.50:8089
+ldh login office https://phone-admin.example.com
+ldh phones
+ldh use attic
+ldh --phone office status
+```
+
+- `--phone` is only for this one command. The phone in use stays the same.
+- A phone without a name goes by its address, such as `192.168.1.50:8089`. That's also the case for the phone you were
+  connected to before `ldh` knew several. To give it a name: `ldh rename 192.168.1.50:8089 attic`.
+- If the key of a phone has changed, `ldh login attic` asks for the new one. `ldh login attic <address>` is for a new address.
+- `ldh logout` forgets the phone in use, and `ldh logout attic` that one.
+- Before `ldh` removes or replaces something, it asks, and says on which phone.
+
 ## Commands
 
 | Command | What it does |
 | --- | --- |
+| `ldh phones` | Shows the phones you are connected to, and which one is in use |
+| `ldh use attic` | Chooses the phone that the commands are for |
+| `ldh rename attic cellar` | Gives a phone another name |
 | `ldh status` | Shows the phone and its websites |
 | `ldh show blog` | Shows one website, with its versions |
 | `ldh add me/blog` | Adds a website and installs its newest release |
@@ -76,6 +99,8 @@ A website is its repository, name, port or ID. `ldh help` has the rest.
 ## In a script
 
 - Set `LDH_URL` and `LDH_KEY` instead of a login, and for Cloudflare Access `LDH_ACCESS_ID` and `LDH_ACCESS_SECRET`.
+  They come before the saved phones.
+- With saved phones, name the phone, for example `ldh --phone attic install blog`. Otherwise it's the one in use.
 - Add `--json` to get the phone's answer as JSON.
 - If something goes wrong, the exit code is 1.
 
