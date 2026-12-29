@@ -245,7 +245,9 @@ func isLoopback(host string) bool {
 // The answers of the API, as far as they are used here. docs/API.md in the app's repository has all of it.
 
 type status struct {
-	App struct {
+	// Whether the websites are on. Missing in versions up to beta 19.
+	Awake *bool
+	App   struct {
 		Version string
 		Update  struct {
 			Available *string

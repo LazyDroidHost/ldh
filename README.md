@@ -72,6 +72,7 @@ ldh --phone office status
 | `ldh use attic` | Chooses the phone that the commands are for |
 | `ldh rename attic cellar` | Gives a phone another name |
 | `ldh status` | Shows the phone and its websites |
+| `ldh stop`, `ldh start` | Puts all websites to sleep, and wakes them up again. While they sleep, nobody can open them, but the phone still answers `ldh`. Needs an app newer than `v0.1.0-beta.19` |
 | `ldh show blog` | Shows one website, with its versions |
 | `ldh add me/blog` | Adds a website and installs its newest release |
 | `ldh install blog` | Installs the newest release now, and waits for it |

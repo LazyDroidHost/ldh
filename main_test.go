@@ -134,6 +134,40 @@ func TestLogin(t *testing.T) {
 	wantError(t, err, "ldh login <address>")
 }
 
+func TestStartAndStop(t *testing.T) {
+	p := newPhone(t)
+	for _, command := range []string{"start", "stop"} {
+		_, err := p.ldh(command)
+		wantError(t, err, "needs a newer version")
+	}
+	if len(p.requests) != 0 {
+		t.Errorf("asked an old phone for %q", p.requests)
+	}
+	awake, asleep := strings.Replace(statusJSON, "{", `{"awake":true,`, 1), strings.Replace(statusJSON, "{", `{"awake":false,`, 1)
+	p.answers["GET status"], p.answers["POST start"], p.answers["POST stop"] = []string{awake}, []string{awake}, []string{asleep}
+	out, err := p.ldh("stop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "are asleep", "ldh start")
+	if out, _ = p.ldh("status"); strings.Contains(out, "asleep") {
+		t.Errorf("awake, but says:\n%s", out)
+	}
+	p.answers["GET status"] = []string{asleep}
+	out, _ = p.ldh("status")
+	contains(t, out, "The websites are asleep")
+	if out, err = p.ldh("start"); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "are awake.")
+	if !slices.Equal(p.requests, []string{"POST stop", "POST start"}) {
+		t.Errorf("sent %q", p.requests)
+	}
+	p.answers["POST start"] = []string{asleep}
+	_, err = p.ldh("start")
+	wantError(t, err, "still at it")
+}
+
 func TestAddresses(t *testing.T) {
 	for given, want := range map[string]string{
 		"192.168.1.50:8089": "http://192.168.1.50:8089", "localhost:8089": "http://localhost:8089", "[::1]:8089": "http://[::1]:8089",

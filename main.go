@@ -30,6 +30,8 @@ const usage = `ldh manages a phone that runs LazyDroidHost.
   ldh logout [phone]               Forget the phone in use, or this one, and its key
 
   ldh status                       The phone and its websites
+  ldh stop                         Put all websites to sleep. The phone still answers
+  ldh start                        Wake them up again
   ldh show <site>                  One website, with its versions
   ldh add <owner/repo>             Add a website and install its newest release
   ldh install <site>               Install the newest release now
@@ -169,6 +171,8 @@ func (a *app) run(args []string) error {
 	}
 	online := map[string]command{
 		"status":       {0, 0, a.status},
+		"start":        {0, 0, func([]string) error { return a.awake(true) }},
+		"stop":         {0, 0, func([]string) error { return a.awake(false) }},
 		"sites":        {0, 0, a.status},
 		"show":         {1, 1, a.show},
 		"add":          {1, -1, a.add},
@@ -243,6 +247,9 @@ func (a *app) status([]string) error {
 	if u := s.Usage; u != nil {
 		fmt.Fprintf(a.out, "Needs %s of the processor, %s of memory, %s of storage\n", percent(&u.CPUPercent), size(&u.MemoryBytes), size(&u.DiskBytes))
 	}
+	if s.Awake != nil && !*s.Awake {
+		fmt.Fprintln(a.out, "The websites are asleep, and nobody can open them: ldh start")
+	}
 	if s.App.Update.Available != nil {
 		fmt.Fprintf(a.out, "%s of the app is ready: ldh update\n", *s.App.Update.Available)
 	}
@@ -279,6 +286,30 @@ func (a *app) status([]string) error {
 	for _, site := range s.Sites {
 		a.troubles(site)
 	}
+	return nil
+}
+
+// awake wakes all websites up, or puts them to sleep.
+func (a *app) awake(on bool) error {
+	var s status
+	if _, err := a.client.call("GET", "status", nil, &s); err != nil {
+		return err
+	}
+	if s.Awake == nil {
+		return fmt.Errorf("LazyDroidHost %s on %s can't do this yet. It needs a newer version: ldh update", s.App.Version, a.client.name())
+	}
+	path, now := "stop", "asleep. ldh start wakes them up"
+	if on {
+		path, now = "start", "awake"
+	}
+	answer, err := a.client.call("POST", path, nil, &s)
+	if err != nil || a.raw(answer) {
+		return err
+	}
+	if *s.Awake != on {
+		return errors.New("the phone is still at it. See ldh status")
+	}
+	fmt.Fprintf(a.out, "The websites on %s are %s.\n", a.client.name(), now)
 	return nil
 }
 
