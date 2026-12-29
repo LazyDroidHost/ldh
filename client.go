@@ -144,7 +144,7 @@ func isLoopback(host string) bool {
 	return host == "localhost" || net.ParseIP(host).IsLoopback()
 }
 
-// The answers of the API, as far as they are used here. docs/API.md has all of it.
+// The answers of the API, as far as they are used here. docs/API.md in the app's repository has all of it.
 
 type status struct {
 	App struct {

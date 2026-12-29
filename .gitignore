@@ -1,1 +1,10 @@
+.DS_Store
+.claude/settings.local.json
+
+# Built here
 /ldh
+/ldh.exe
+/dist/
+
+# Keys never belong in the repository
+*.pem

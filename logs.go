@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// The logs of the app and of the websites. docs/API.md has all of it.
+// The logs of the app and of the websites. docs/API.md in the app's repository has all of it.
 
 type logEntry struct {
 	N, Time int64

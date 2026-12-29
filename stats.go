@@ -7,7 +7,7 @@ import (
 	"text/tabwriter"
 )
 
-// What the app needs right now, and what the websites do. docs/API.md has all of it.
+// What the app needs right now, and what the websites do. docs/API.md in the app's repository has all of it.
 
 type needed struct {
 	CPUPercent             float64

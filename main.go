@@ -76,7 +76,7 @@ Options:
 Instead of a login, for example in a script, set LDH_URL and LDH_KEY, and for Cloudflare Access
 LDH_ACCESS_ID and LDH_ACCESS_SECRET. Instead of a file with the key, set LDH_SIGNING_KEY.
 
-Guide: https://github.com/LazyDroidHost/lazy-droid-hosting/blob/main/docs/ADMIN.md
+Guide: https://github.com/LazyDroidHost/ldh
 `
 
 // app is one run of the program. Everything outside of it is a field, for the tests.
