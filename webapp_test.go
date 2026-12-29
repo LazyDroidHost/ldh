@@ -61,11 +61,11 @@ func TestPack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer z.Close()
 	names := ""
 	for _, file := range z.File {
 		names += file.Name + " "
 	}
+	z.Close() // Windows doesn't replace a file that is open.
 	if names != "bin/server ldh.json web/style.css " {
 		t.Error("wrong files:", names)
 	}
