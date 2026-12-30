@@ -258,6 +258,7 @@ When the owning doc lies inside a nested root, make the update there — but say
 - **Settings of web apps** — shows and changes what a web app wants to know. Start: `appsettings.go`. Files: `webapp_test.go`.
 - **Several phones** — login, logout, names, and which phone is in use. Start: `phones.go`. Files: `client.go`, `phones_test.go`.
 - **HTTPS** — compares and remembers a phone's own certificate, and lists those on the phone. Start: `client.go` (`trust`). Files: `phones.go`, `main.go`, `main_test.go`.
+- **Git servers** — shows those on the phone, and takes a website from one. Logins are only entered in the app. Start: `main.go` (`gitServers`). Files: `client.go`, `main_test.go`.
 - **Connection** — the file with the saved phones, requests, and the answers of the API. Start: `client.go`. Files: `main_test.go`.
 - **Checks and releases** — tests for each pull request, and the programs with checksums for each tag. Start: `.github/workflows/release.yml`. Files: `.github/workflows/ci.yml`, `scripts/build.sh`.
 

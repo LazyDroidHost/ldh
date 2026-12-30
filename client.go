@@ -454,6 +454,16 @@ type status struct {
 	Usage *needed
 	// Missing in versions up to beta 23.
 	Certificates []certificate
+	// Missing in versions up to rc 3.
+	GitServers []gitServer
+}
+
+// gitServer is where websites can come from, next to GitHub's releases. Several of them can share it.
+type gitServer struct {
+	ID, Name, Address, Host, Login string
+	PublicKey                      *string
+	Ready                          bool
+	Sites                          []string
 }
 
 // certificate is one for HTTPS on the local network. Several websites can share it.
@@ -487,6 +497,8 @@ type site struct {
 	HTTPS, AllowUnsigned *bool
 	HTTPSPort            *int
 	Certificate          *string
+	// Null for GitHub's releases, and missing in versions up to rc 3.
+	GitServer, Branch *string
 	// Only for a web app with a program, and only from beta 17 on.
 	Program *struct {
 		State  string

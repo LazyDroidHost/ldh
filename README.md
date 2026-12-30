@@ -100,7 +100,8 @@ ldh sign ldh-app.zip me/guestbook v1.0.0        # makes ldh-app.zip.sig
 | `ldh status` | Shows the phone and its websites |
 | `ldh stop`, `ldh start` | Puts all websites to sleep, and wakes them up again. While they sleep, nobody can open them, but the phone still answers `ldh`. |
 | `ldh show blog` | Shows one website, with its versions |
-| `ldh add me/blog` | Adds a website and installs its newest release |
+| `ldh add me/blog` | Adds a website and installs its newest release from GitHub |
+| `ldh add git@git.example.com:me/blog.git` | Does the same from a [git server](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/GIT.md), if the phone has a login for it. With `branch=pages`, it takes another branch than `ldh` |
 | `ldh install blog` | Installs the newest release now, and waits for it |
 | `ldh check blog` | Only looks for a new release |
 | `ldh rollback blog` | Goes back to the version before, or to the one you name |
@@ -118,6 +119,8 @@ ldh sign ldh-app.zip me/guestbook v1.0.0        # makes ldh-app.zip.sig
 | `ldh set blog https=on certificate="Home"` | Encrypts the connections to a website on the local network. Needs a certificate on the phone |
 | `ldh set blog allow-unsigned=on` | Also runs web apps that nobody has signed. [What that means](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/WEB-APPS.md#without-a-signature) |
 | `ldh certificates` | Shows the certificates on the phone, who uses them, and when they expire. You add and replace them in the app |
+| `ldh git-servers` | Shows the git servers on the phone, and the public keys that they have to know. You add them in the app |
+| `ldh set blog git-server="Home" branch=pages` | Takes a website from a git server. `git-server=none` goes back to GitHub's releases |
 | `ldh settings app-updates=automatic` | Shows or changes the settings of the app |
 | `ldh token` | Enters a new tunnel token |
 | `ldh backup phone.json`, `ldh restore phone.json` | Saves and restores the websites and settings |

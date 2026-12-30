@@ -595,6 +595,38 @@ func TestAddressWithoutScheme(t *testing.T) {
 	}
 }
 
+func TestGitServers(t *testing.T) {
+	p := newPhone(t)
+	_, err := p.ldh("git-servers")
+	wantError(t, err, "needs a newer version")
+	list := strings.Replace(statusJSON, `"sites":[`, `"gitServers":[{"id":"s1","name":"Home","address":"ssh://git@git.example.com","host":"git.example.com",
+"login":"ssh-key","publicKey":"ssh-ed25519 AAAA phone","ready":true,"sites":["main"]},{"id":"s2","name":"Lab","address":"https://gitlab.com","host":"gitlab.com",
+"login":"password","publicKey":null,"ready":false,"sites":[]}],"sites":[`, 1)
+	p.answers["GET status"] = []string{list}
+	out, err := p.ldh("git-servers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "login       SSH key", "used by     me/blog", "public key  ssh-ed25519 AAAA phone", "it isn't on the phone")
+	if out, err = p.ldh("--json", "git-servers"); err != nil || !strings.HasPrefix(out, `[{"id":"s1"`) {
+		t.Fatal(out, err)
+	}
+
+	p.answers["PATCH sites/main"] = []string{strings.Replace(siteJSON, `"port":8090,`, `"port":8090,"gitServer":"s1","branch":"pages",`, 1)}
+	if out, err = p.ldh("set", "blog", "git-server=home", "branch=on"); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "branch             pages", "git-server         Home")
+	if _, err = p.ldh("set", "blog", "git-server=none"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`PATCH sites/main {"branch":"on","gitServer":"home"}`, `PATCH sites/main {"gitServer":null}`} {
+		if !slices.Contains(p.requests, want) {
+			t.Errorf("sent %q", p.requests)
+		}
+	}
+}
+
 func TestCertificates(t *testing.T) {
 	p := newPhone(t)
 	_, err := p.ldh("certificates")
