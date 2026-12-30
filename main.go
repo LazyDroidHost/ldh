@@ -80,7 +80,7 @@ Options:
   --key      With new-key and sign: the file with the key
   --json     Show the phone's answer as JSON
   --yes      Don't ask before removing or replacing something
-  --access   With login: also ask for a Cloudflare Access service token
+  --access   With login: ask for a new Cloudflare Access service token. ldh notices by itself when it needs the first one
   --certificate
              With login: the fingerprint of the phone's own certificate, so that ldh needn't ask
 

@@ -18,12 +18,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 // For people who make web apps: a package that the phone accepts, and a signature that proves where it comes from.
@@ -64,7 +66,7 @@ var (
 func (s manifestSetting) check() error {
 	kind := s.Type
 	if kind == "" {
-		kind = "text"
+		kind = "text" // Not in the file. An empty one is refused before this.
 	}
 	switch {
 	case !settingName.MatchString(s.Name):
@@ -88,6 +90,9 @@ func (s manifestSetting) check() error {
 		text = fmt.Sprint(value)
 	default:
 		return fmt.Errorf("the default of %s has to be text, a number, true or false", s.Name)
+	}
+	if len(utf16.Encode([]rune(text))) > 10_000 || strings.ContainsRune(text, 0) {
+		return fmt.Errorf("the default of %s is too long, or has a character that can't be used", s.Name)
 	}
 	if text != "" && ((kind == "number" && !numberText.MatchString(text)) || (kind == "switch" && text != "true" && text != "false") ||
 		(kind == "choice" && !slices.Contains(s.Choices, text))) {
@@ -150,6 +155,12 @@ func checkApp(folder string) (warnings []string, err error) {
 	if err := decoder.Decode(&m); err != nil {
 		return nil, fmt.Errorf("%s: %w", manifestName, err)
 	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, fmt.Errorf("%s: there is something after the last }", manifestName)
+	}
+	if err := checkFields(text); err != nil {
+		return nil, fmt.Errorf("%s: %w", manifestName, err)
+	}
 	if len(m.Settings) > 50 {
 		return nil, fmt.Errorf("%s: more than 50 settings", manifestName)
 	}
@@ -198,6 +209,48 @@ func checkApp(folder string) (warnings []string, err error) {
 		return nil, fmt.Errorf("there is no program at %s", strings.ReplaceAll(m.Program, "{abi}", "arm64-v8a"))
 	}
 	return warnings, nil
+}
+
+// checkFields finds what Go reads generously and the phone doesn't: capital letters in names, null, and empty text instead of nothing.
+func checkFields(text []byte) error {
+	var top map[string]any
+	if err := json.Unmarshal(text, &top); err != nil {
+		return err
+	}
+	if err := checkNames(top, []string{"program", "name", "settings", "health"}, []string{"name", "health"}); err != nil {
+		return err
+	}
+	if top["health"] == "" {
+		return errors.New("\"health\" is empty. Leave it out, or give a path like /healthz")
+	}
+	list, _ := top["settings"].([]any)
+	for i, one := range list {
+		fields, ok := one.(map[string]any)
+		if !ok {
+			return fmt.Errorf("setting %d is empty", i+1)
+		}
+		err := checkNames(fields, []string{"name", "label", "help", "type", "choices", "default", "required", "secret", "generate"}, []string{"help", "default"})
+		if err == nil && fields["type"] == "" {
+			err = errors.New("\"type\" is empty. Leave it out for text")
+		}
+		if err != nil {
+			return fmt.Errorf("setting %d: %w", i+1, err)
+		}
+	}
+	return nil
+}
+
+// checkNames allows only these names, and null only for some of them.
+func checkNames(fields map[string]any, names, empty []string) error {
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		if !slices.Contains(names, name) {
+			return fmt.Errorf("%q has to be written %q", name, strings.ToLower(name))
+		}
+		if fields[name] == nil && !slices.Contains(empty, name) {
+			return fmt.Errorf("%q can't be null. Leave it out instead", name)
+		}
+	}
+	return nil
 }
 
 // inPackage says if a phone finds something at path. It takes the path as it is, so even ./server is refused.

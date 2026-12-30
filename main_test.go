@@ -354,6 +354,74 @@ func TestCloudflareAccess(t *testing.T) {
 	}
 }
 
+// guard plays Cloudflare Access: it lets only the right service token through to the phone.
+func guard(t *testing.T, p *phone, refuse http.HandlerFunc) *httptest.Server {
+	inside := p.Config.Handler
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("CF-Access-Client-Id") == "id.access" && r.Header.Get("CF-Access-Client-Secret") == "hush" {
+			inside.ServeHTTP(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "" && r.Header.Get("CF-Access-Client-Id") == "" {
+			t.Error("showed Cloudflare the key without a service token")
+		}
+		w.Header().Set("Cf-Ray", "1234-MNL")
+		refuse(w, r)
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func TestLoginNoticesCloudflareAccess(t *testing.T) {
+	for name, refuse := range map[string]http.HandlerFunc{
+		"people can log in": func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://team.cloudflareaccess.com/cdn-cgi/access/login", http.StatusFound)
+		},
+		"only service tokens": func(w http.ResponseWriter, r *http.Request) { http.Error(w, "Forbidden", http.StatusForbidden) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := guard(t, newPhone(t), refuse)
+			fingerprint := showFingerprint(sha256.Sum256(s.Certificate().Raw))
+			file := filepath.Join(t.TempDir(), "ldh", "login.json")
+			var asked []string
+			answers := map[string]string{"Client ID": "id.access", "Client secret": "hush", "Key": "good"}
+			ldh := func(args ...string) (string, error) {
+				var out bytes.Buffer
+				asked = nil
+				a := &app{in: strings.NewReader(""), out: &out, err: io.Discard, config: file, env: func(string) string { return "" }}
+				a.secret = func(question string) (string, error) {
+					for start, answer := range answers {
+						if strings.HasPrefix(question, start) {
+							asked = append(asked, start)
+							return answer, nil
+						}
+					}
+					t.Errorf("asked %q", question)
+					return "", nil
+				}
+				err := a.run(args)
+				return out.String(), err
+			}
+			if _, err := ldh("login", "--certificate", fingerprint, "attic", s.URL); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"Client ID", "Client secret", "Key"}; !slices.Equal(asked, want) {
+				t.Errorf("asked for %q, not %q", asked, want)
+			}
+			if out, err := ldh("status"); err != nil || !strings.Contains(out, "Pixel") {
+				t.Fatal(out, err)
+			}
+			// After a new key, the service token is still good.
+			if _, err := ldh("login", "attic"); err != nil || !slices.Equal(asked, []string{"Key"}) {
+				t.Errorf("asked for %q: %v", asked, err)
+			}
+			answers["Client secret"] = "expired"
+			_, err := ldh("login", "--access", "attic")
+			wantError(t, err, "doesn't accept the service token")
+		})
+	}
+}
+
 func TestJSONAndMistakes(t *testing.T) {
 	p := newPhone(t)
 	out, err := p.ldh("status", "--json")

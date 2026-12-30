@@ -273,6 +273,34 @@ If the phone is on and in the same network, macOS may be keeping ldh out of it:
 - Look under System Settings > Privacy & Security > Local Network, and allow the program that you use ldh in.
 - Or use ldh in Apple's own Terminal, which doesn't need that.`
 
+// behindAccess is whether Cloudflare Access has answered instead of the phone.
+func behindAccess(response *http.Response) bool {
+	if strings.Contains(response.Header.Get("Location"), "cloudflareaccess.com") {
+		return true
+	}
+	// Without a page to log in on, for example if only service tokens are allowed.
+	return response.Header.Get("Cf-Ray") != "" && !fromPhone(response) &&
+		(response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden)
+}
+
+// fromPhone is whether this is an answer of the API, and not a web page of something in between.
+func fromPhone(response *http.Response) bool {
+	return strings.HasPrefix(response.Header.Get("Content-Type"), "application/json")
+}
+
+// needsAccess asks for the status without any key, to see whether Cloudflare Access lets that through.
+func (c *client) needsAccess() (bool, error) {
+	if c.address.Scheme != "https" {
+		return false, nil
+	}
+	response, err := c.http.Get(c.address.String() + "/api/v1/status")
+	if err != nil {
+		return false, noAnswer(err)
+	}
+	response.Body.Close()
+	return behindAccess(response), nil
+}
+
 // trust returns the fingerprint to save with a login, or nothing if the certificate is one that everybody trusts.
 func (a *app) trust(l login) (string, error) {
 	c, err := newClient(login{Address: l.Address})
@@ -371,22 +399,23 @@ func (c *client) call(method, path string, body, result any) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the phone stopped answering: %w", err)
 	}
-	fromPhone := strings.HasPrefix(response.Header.Get("Content-Type"), "application/json")
 	switch {
 	case response.StatusCode == http.StatusNoContent:
 		return nil, nil
-	case response.StatusCode < 300 && fromPhone:
+	case response.StatusCode < 300 && fromPhone(response):
 		if result != nil {
 			err = json.Unmarshal(answer, result)
 		}
 		return answer, err
-	case fromPhone:
+	case fromPhone(response):
 		var said struct{ Error string }
 		if json.Unmarshal(answer, &said) == nil && said.Error != "" {
 			return nil, &apiError{said.Error}
 		}
-	case strings.Contains(response.Header.Get("Location"), "cloudflareaccess.com") || response.StatusCode == http.StatusForbidden:
-		return nil, &apiError{"Cloudflare Access is in front of the phone. Log in with a service token: ldh login --access " + c.address.String()}
+	case behindAccess(response) && c.login.AccessID != "":
+		return nil, &apiError{"Cloudflare Access doesn't accept the service token. It may have expired, or the application has no policy with the action Service Auth that includes it. For a new one: ldh login --access " + quoted(c.login.name())}
+	case behindAccess(response):
+		return nil, &apiError{"Cloudflare Access is in front of the phone. Log in with a service token: ldh login --access " + quoted(c.login.name())}
 	}
 	return nil, fmt.Errorf("no answer from LazyDroidHost at %s (HTTP %d)", c.address, response.StatusCode)
 }
