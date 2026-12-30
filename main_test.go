@@ -218,6 +218,36 @@ func TestWaitsUntilInstalled(t *testing.T) {
 	wantError(t, err, `no website "nothing"`)
 }
 
+func TestSaysWhatCantBeUsed(t *testing.T) {
+	p := newPhone(t)
+	const warning = "Not everything in the file _headers can be used. Line 3: Set-Cookie can't be changed."
+	with := func(version string) string {
+		return strings.Replace(siteJSON, `"tag":"`+version+`",`, `"tag":"`+version+`","warning":"`+warning+`",`, 1)
+	}
+	// The website works, so none of these is a failure.
+	run := func(live string, words ...string) string {
+		p.answers["POST sites/main/install"] = []string{live}
+		p.answers["POST sites/main/versions/v2-b/activate"] = []string{live}
+		p.answers["GET sites"] = []string{"[" + live + "]"}
+		p.answers["GET status"] = []string{strings.Replace(statusJSON, siteJSON, live, 1)}
+		p.answers["GET sites/main"] = []string{live, strings.Replace(live, `"checkedAt":1`, `"checkedAt":2`, 1)}
+		out, err := p.ldh(words...)
+		if err != nil {
+			t.Fatal(words, err)
+		}
+		return out
+	}
+	for _, words := range [][]string{{"install", "blog"}, {"rollback", "blog", "v2"}, {"show", "blog"}, {"status"}} {
+		if out := run(with("v2"), words...); strings.Count(out, "blog: "+warning) != 1 {
+			t.Errorf("%q doesn't say it once:\n%s", words, out)
+		}
+		// An older version doesn't matter while it isn't live.
+		if out := run(with("v1"), words...); strings.Contains(out, "_headers") {
+			t.Errorf("%q warns about a version that isn't live:\n%s", words, out)
+		}
+	}
+}
+
 func TestAdd(t *testing.T) {
 	p := newPhone(t)
 	p.answers["POST sites"] = []string{strings.Replace(siteJSON, `"checkedAt":1`, `"checkedAt":null`, 1)}

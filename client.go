@@ -516,6 +516,18 @@ type siteVersion struct {
 	InstalledAt   int64
 	Live          bool
 	Bytes         *int64
+	// What in it can't be used, although it works. Only from 1.1.0 on.
+	Warning *string
+}
+
+// warning is that of the live version, or empty.
+func (s site) warning() string {
+	for _, v := range s.Versions {
+		if v.Live && v.Warning != nil {
+			return *v.Warning
+		}
+	}
+	return ""
 }
 
 // title is the tag, with the repository if that isn't the website's current one.

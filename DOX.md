@@ -240,7 +240,7 @@ When the owning doc lies inside a nested root, make the update there — but say
 
 ### Work Guidance
 
-- Commands wait until the phone is done, and say what came of it.
+- Commands wait until the phone is done, and say what came of it. The `warning` of a version is no failure: exit code 0.
 - The commands are listed in three places: `usage` in `main.go`, `run` in `main.go`, and `README.md`.
 - The versions of `ldh` and of the app are independent of each other.
 
