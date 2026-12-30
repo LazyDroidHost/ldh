@@ -228,6 +228,8 @@ When the owning doc lies inside a nested root, make the update there — but say
 - `login.json` has the phone in use where the only phone used to be, and the others in a list. Older files have to keep working, without a new login.
 - A command never goes to another phone than the user expects: a question before removing or replacing something names the phone, an empty `--phone` is a mistake, and after `logout` the user chooses if several phones are left.
 - `LDH_URL` and `LDH_KEY` come before the saved phones.
+- A certificate that the computer doesn't trust needs a person who compares the fingerprint, or `--certificate`. `--yes` is no answer to that, and nothing is sent before. Later, only that certificate works, or one that the computer trusts.
+- A phone's name can be nearly anything, but never look like an address or an option, or hide characters. The companion app has the same rule.
 - The key never follows a redirect: Cloudflare Access redirects to another server.
 - Older and newer apps have to work with it. A command that an older app doesn't know says so. Read only the fields you need, and leave the checks of values to the phone.
 - `new-key`, `pack` and `sign` need no phone and no login: they also run in GitHub Actions. A signing key never shows up on the screen, and an existing one is never overwritten.
@@ -254,6 +256,7 @@ When the owning doc lies inside a nested root, make the update there — but say
 - **Web apps** — makes a signing key, and checks, packs and signs a program. Start: `webapp.go`. Files: `webapp_test.go`, `examples_test.go`, `testdata/web-app-examples.json`.
 - **Settings of web apps** — shows and changes what a web app wants to know. Start: `appsettings.go`. Files: `webapp_test.go`.
 - **Several phones** — login, logout, names, and which phone is in use. Start: `phones.go`. Files: `client.go`, `phones_test.go`.
+- **HTTPS** — compares and remembers a phone's own certificate, and lists those on the phone. Start: `client.go` (`trust`). Files: `phones.go`, `main.go`, `main_test.go`.
 - **Connection** — the file with the saved phones, requests, and the answers of the API. Start: `client.go`. Files: `main_test.go`.
 - **Checks and releases** — tests for each pull request, and the programs with checksums for each tag. Start: `.github/workflows/release.yml`. Files: `.github/workflows/ci.yml`, `scripts/build.sh`.
 

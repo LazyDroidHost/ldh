@@ -2,6 +2,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,8 +15,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -24,6 +30,8 @@ type login struct {
 	Key          string `json:"key"`
 	AccessID     string `json:"accessId,omitempty"`
 	AccessSecret string `json:"accessSecret,omitempty"`
+	// The SHA-256 fingerprint of a certificate that the user has compared with the phone.
+	Certificate string `json:"certificate,omitempty"`
 }
 
 // name is what the user calls the phone, or else its address without http://.
@@ -157,8 +165,9 @@ type client struct {
 func newClient(l login) (*client, error) {
 	text := l.Address
 	if !strings.Contains(text, "://") {
-		// Only the tunnel has HTTPS, and it always comes with a name instead of numbers.
-		if host, _, err := net.SplitHostPort(text); err == nil && (net.ParseIP(host) != nil || host == "localhost") {
+		host, port, err := net.SplitHostPort(text)
+		// The tunnel always comes with a name and HTTPS. An address in numbers has HTTPS only at these ports.
+		if err == nil && (net.ParseIP(host) != nil || host == "localhost") && port != "8489" && !strings.HasSuffix(port, "443") {
 			text = "http://" + text
 		} else {
 			text = "https://" + text
@@ -169,11 +178,151 @@ func newClient(l login) (*client, error) {
 		return nil, fmt.Errorf("%q isn't an address like http://192.168.1.50:8089", l.Address)
 	}
 	address = &url.URL{Scheme: address.Scheme, Host: address.Host}
-	return &client{l, address, &http.Client{
-		Timeout: 30 * time.Second,
+	c := &client{login: l, address: address}
+	config := &tls.Config{MinVersion: tls.VersionTLS12}
+	if l.Certificate != "" {
+		pinned, err := readFingerprint(l.Certificate)
+		if err != nil {
+			return nil, err
+		}
+		// Go would refuse the phone's own certificate. So Go checks nothing here, and trusted does it instead.
+		config.InsecureSkipVerify = true
+		config.VerifyConnection = func(state tls.ConnectionState) error { return trusted(state, address.Hostname(), pinned) }
+	}
+	c.http = c.with(config)
+	return c, nil
+}
+
+func (c *client) with(config *tls.Config) *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = config
+	return &http.Client{
+		Transport: transport,
+		Timeout:   30 * time.Second,
 		// The phone never redirects. Cloudflare Access does, to its login page, which must not get the key.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}, nil
+	}
+}
+
+var errOtherCertificate = errors.New("other certificate")
+
+// trusted allows the certificate that the user has compared, and those that every program on this computer trusts.
+func trusted(state tls.ConnectionState, host string, pinned [sha256.Size]byte) error {
+	if len(state.PeerCertificates) == 0 {
+		return errOtherCertificate
+	}
+	if sha256.Sum256(state.PeerCertificates[0].Raw) == pinned || verify(state, host) == nil {
+		return nil
+	}
+	return errOtherCertificate
+}
+
+// verify does what Go does if nobody interferes.
+func verify(state tls.ConnectionState, host string) error {
+	others := x509.NewCertPool()
+	for _, certificate := range state.PeerCertificates[1:] {
+		others.AddCert(certificate)
+	}
+	_, err := state.PeerCertificates[0].Verify(x509.VerifyOptions{DNSName: host, Intermediates: others})
+	return err
+}
+
+// strange is the fingerprint of the phone's certificate if this computer doesn't trust it, or else empty.
+// It ends the connection before anything is sent.
+func (c *client) strange() (string, error) {
+	if c.address.Scheme != "https" {
+		return "", nil
+	}
+	errSeen := errors.New("seen")
+	found, seen := "", false
+	probe := c.with(&tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true, VerifyConnection: func(state tls.ConnectionState) error {
+		seen = true
+		if len(state.PeerCertificates) > 0 && verify(state, c.address.Hostname()) != nil {
+			found = showFingerprint(sha256.Sum256(state.PeerCertificates[0].Raw))
+		}
+		return errSeen
+	}})
+	response, err := probe.Head(c.address.String())
+	if response != nil {
+		response.Body.Close()
+	}
+	if !seen {
+		return "", noAnswer(err)
+	}
+	return found, nil
+}
+
+// noAnswer says more than Go does where the reason is known.
+func noAnswer(err error) error {
+	hint := ""
+	// macOS keeps programs out of the local network until the user allows it. It doesn't say so, and lets its own curl through.
+	if runtime.GOOS == "darwin" && errors.Is(err, syscall.EHOSTUNREACH) {
+		hint = localNetworkHint
+	}
+	// That's how the phone treats a request without encryption at a port for HTTPS.
+	var failed *url.Error
+	if errors.Is(err, io.EOF) && errors.As(err, &failed) && strings.HasPrefix(failed.URL, "http://") {
+		hint = ". If HTTPS is on there, use the address with https"
+	}
+	return fmt.Errorf("the phone doesn't answer: %w%s", err, hint)
+}
+
+const localNetworkHint = `
+
+If the phone is on and in the same network, macOS may be keeping ldh out of it:
+- Look under System Settings > Privacy & Security > Local Network, and allow the program that you use ldh in.
+- Or use ldh in Apple's own Terminal, which doesn't need that.`
+
+// trust returns the fingerprint to save with a login, or nothing if the certificate is one that everybody trusts.
+func (a *app) trust(l login) (string, error) {
+	c, err := newClient(login{Address: l.Address})
+	if err != nil {
+		return "", err
+	}
+	found, err := c.strange()
+	if err != nil || found == "" {
+		return "", err
+	}
+	for _, known := range []string{a.certificate, l.Certificate} {
+		if known == "" {
+			continue
+		}
+		wanted, err := readFingerprint(known)
+		if err != nil {
+			return "", err
+		}
+		if showFingerprint(wanted) == found {
+			return found, nil
+		}
+		if known == a.certificate {
+			return "", fmt.Errorf("the phone shows another certificate, with the fingerprint\n%s", found)
+		}
+	}
+	if l.Certificate != "" {
+		fmt.Fprintln(a.err, "This isn't the certificate from last time. That's fine if somebody made a new one on the phone.")
+	}
+	fmt.Fprintf(a.err, "The phone has a certificate of its own. Compare its fingerprint with the one in the app, under\nConnect > Admin page > HTTPS:\n\n%s\n\n", found)
+	// Even --yes isn't an answer to this: somebody has to look.
+	if same, _ := a.agree("Are they the same?"); !same {
+		return "", errors.New("not connected, and nothing was sent. In a script, give the fingerprint with --certificate")
+	}
+	return found, nil
+}
+
+func showFingerprint(sum [sha256.Size]byte) string {
+	parts := make([]string, len(sum))
+	for i, part := range sum {
+		parts[i] = fmt.Sprintf("%02X", part)
+	}
+	return strings.Join(parts, ":")
+}
+
+func readFingerprint(text string) (sum [sha256.Size]byte, err error) {
+	raw, err := hex.DecodeString(strings.NewReplacer(":", "", " ", "", "\r", "", "\n", "").Replace(text))
+	if err != nil || len(raw) != len(sum) {
+		return sum, fmt.Errorf("%q isn't a SHA-256 fingerprint, like the one in the app under Connect > Admin page > HTTPS", text)
+	}
+	return [sha256.Size]byte(raw), nil
 }
 
 // name is what questions and messages call the phone.
@@ -210,8 +359,12 @@ func (c *client) call(method, path string, body, result any) ([]byte, error) {
 		request.Header.Set("CF-Access-Client-Secret", c.login.AccessSecret)
 	}
 	response, err := c.http.Do(request)
-	if err != nil {
-		return nil, fmt.Errorf("the phone doesn't answer: %w", err)
+	var strange *tls.CertificateVerificationError
+	switch {
+	case errors.Is(err, errOtherCertificate), errors.As(err, &strange):
+		return nil, &apiError{fmt.Sprintf("%s has a certificate that you haven't compared, so nothing was sent to it. If the phone has a new one, log in again: ldh login %s", c.name(), quoted(c.login.name()))}
+	case err != nil:
+		return nil, noAnswer(err)
 	}
 	defer response.Body.Close()
 	answer, err := io.ReadAll(io.LimitReader(response.Body, 16<<20))
@@ -270,6 +423,18 @@ type status struct {
 	Sites    []site
 	// Missing in versions up to beta 13, and if the phone doesn't say.
 	Usage *needed
+	// Missing in versions up to beta 23.
+	Certificates []certificate
+}
+
+// certificate is one for HTTPS on the local network. Several websites can share it.
+type certificate struct {
+	ID, Name    string
+	Names       []string
+	ExpiresAt   *int64
+	Fingerprint *string
+	Sites       []string
+	Admin       bool
 }
 
 type settings struct {
@@ -289,6 +454,10 @@ type site struct {
 	CheckedAt                                     *int64
 	Problems                                      []string
 	Last24h                                       struct{ Visitors int64 }
+	// Missing in versions up to beta 23.
+	HTTPS, AllowUnsigned *bool
+	HTTPSPort            *int
+	Certificate          *string
 	// Only for a web app with a program, and only from beta 17 on.
 	Program *struct {
 		State  string

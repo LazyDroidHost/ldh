@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -29,17 +30,24 @@ type phone struct {
 	t        *testing.T
 	answers  map[string][]string
 	requests []string
+	// How often any key arrived.
+	keys int
 }
 
-func newPhone(t *testing.T) *phone {
+func newPhone(t *testing.T) *phone { return newPhoneWith(t, httptest.NewServer) }
+
+func newPhoneWith(t *testing.T, start func(http.Handler) *httptest.Server) *phone {
 	p := &phone{t: t, answers: map[string][]string{"GET sites": {"[" + siteJSON + "]"}, "GET status": {statusJSON}}}
-	p.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	p.Server = start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		what := r.Method + " " + strings.TrimPrefix(r.URL.RequestURI(), "/api/v1/")
 		if r.Method != "GET" {
 			p.requests = append(p.requests, strings.TrimSpace(what+" "+string(body)))
 		}
 		w.Header().Set("Content-Type", "application/json; charset=UTF-8")
+		if r.Header.Get("Authorization") != "" {
+			p.keys++
+		}
 		if r.Header.Get("Authorization") != "Bearer good" {
 			w.WriteHeader(401)
 			io.WriteString(w, `{"error":"The key is missing or wrong."}`)
@@ -458,4 +466,97 @@ func TestLogs(t *testing.T) {
 	if want := []string{"DELETE sites/main/log", `PATCH settings {"appLogDays":90,"siteLogDays":0}`}; !slices.Equal(p.requests, want) {
 		t.Errorf("sent %q", p.requests)
 	}
+}
+
+func TestOwnCertificate(t *testing.T) {
+	p := newPhoneWith(t, httptest.NewTLSServer)
+	fingerprint := showFingerprint(sha256.Sum256(p.Certificate().Raw))
+	other := strings.Repeat("AB:", 31) + "AB"
+	env := map[string]string{"config": filepath.Join(t.TempDir(), "ldh", "login.json"), "secret": "good"}
+
+	// Nobody has compared it, or says that it's another one. --yes isn't enough.
+	for _, input := range []string{"", "n\n"} {
+		_, err := run(t, input, env, "login", "attic", p.URL, "--yes")
+		wantError(t, err, "not connected, and nothing was sent")
+	}
+	_, err := run(t, "y\n", env, "login", "attic", p.URL, "--certificate", other)
+	wantError(t, err, "another certificate")
+	_, err = run(t, "", env, "login", "attic", p.URL, "--certificate", "AB:CD")
+	wantError(t, err, "isn't a SHA-256 fingerprint")
+	_, err = run(t, "", map[string]string{"LDH_URL": p.URL, "LDH_KEY": "good"}, "status")
+	wantError(t, err, "that you haven't compared, so nothing was sent")
+	_, err = run(t, "", map[string]string{"LDH_URL": p.URL, "LDH_KEY": "good", "LDH_CERTIFICATE": other}, "status")
+	wantError(t, err, "that you haven't compared, so nothing was sent")
+	if p.keys != 0 {
+		t.Fatalf("the key went out %d times", p.keys)
+	}
+
+	if _, err := run(t, "y\n", env, "login", "attic", p.URL); err != nil {
+		t.Fatal(err)
+	}
+	out, err := run(t, "", env, "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "attic: Pixel")
+	// It's known now, so there is no question.
+	if _, err := run(t, "", env, "login", "attic"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, "", env, "login", "cellar", p.URL, "--certificate", strings.ToLower(strings.ReplaceAll(fingerprint, ":", ""))); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = run(t, "", map[string]string{"LDH_URL": p.URL, "LDH_KEY": "good", "LDH_CERTIFICATE": fingerprint}, "status"); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "Pixel")
+}
+
+func TestAddressWithoutScheme(t *testing.T) {
+	for address, want := range map[string]string{
+		"192.168.1.50:8089": "http://192.168.1.50:8089", "192.168.1.50:8489": "https://192.168.1.50:8489",
+		"localhost:8443": "https://localhost:8443", "phone.example.com": "https://phone.example.com", "[::1]:8489": "https://[::1]:8489",
+	} {
+		c, err := newClient(login{Address: address})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := c.address.String(); got != want {
+			t.Errorf("%s: got %s", address, got)
+		}
+	}
+}
+
+func TestCertificates(t *testing.T) {
+	p := newPhone(t)
+	_, err := p.ldh("certificates")
+	wantError(t, err, "needs a newer version")
+	withList := func(list string) string {
+		return strings.Replace(statusJSON, `"sites":[`, `"certificates":`+list+`,"sites":[`, 1)
+	}
+	p.answers["GET status"] = []string{withList("[]")}
+	out, err := p.ldh("certificates")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "No certificates yet")
+
+	list := withList(`[{"id":"c1","name":"*.home.example.com","kind":"pem","names":["*.home.example.com"],"expiresAt":1798761600000,
+"fingerprint":"AB:CD","sites":["main"],"admin":true},{"id":"c2","name":"Old","kind":"pem","names":[],"expiresAt":null,"fingerprint":null,"sites":[],"admin":false}]`)
+	p.answers["GET status"] = []string{list}
+	if out, err = p.ldh("certificates"); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "valid for    *.home.example.com", "expires      20", "used by      me/blog, the admin page", "fingerprint  AB:CD", "used by      nothing", "can't be read")
+
+	// The website shows the name of its certificate, and not the ID.
+	secure := strings.Replace(siteJSON, `"port":8090,`, `"port":8090,"https":true,"httpsPort":8490,"certificate":"c1","allowUnsigned":true,"program":{"state":"running","runner":1,"signer":null},`, 1)
+	p.answers["PATCH sites/main"] = []string{secure}
+	if out, err = p.ldh("set", "blog", "https=on", "https-port=8490", "certificate=on", "allow-unsigned=yes"); err != nil {
+		t.Fatal(err)
+	}
+	if want := `PATCH sites/main {"allowUnsigned":true,"certificate":"on","https":true,"httpsPort":8490}`; !slices.Contains(p.requests, want) {
+		t.Errorf("sent %q", p.requests)
+	}
+	contains(t, out, "https              true", "https-port         8490", "certificate        *.home.example.com", "allow-unsigned     true", "signed with        nothing")
 }

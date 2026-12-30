@@ -8,16 +8,49 @@ import (
 	"slices"
 	"strings"
 	"text/tabwriter"
+	"unicode"
+	"unicode/utf8"
 )
 
-// No colon or slash, so that a name never looks like an address with a port.
-var phoneName = regexp.MustCompile(`^[\pL\pN][\pL\pM\pN._-]*$`)
+const longestName = 40
 
+var addressWithPort = regexp.MustCompile(`^\S+:\d+$`)
+
+// checkName allows nearly everything. The companion app has the same rule.
 func checkName(name string) error {
-	if !phoneName.MatchString(name) {
-		return fmt.Errorf("%q can't be the name of a phone. Use only letters, digits, dots, hyphens and underscores", name)
+	why := ""
+	switch {
+	case strings.TrimSpace(name) == "":
+		why = "It's empty"
+	case !utf8.ValidString(name) || strings.ContainsFunc(name, hidden):
+		why = "It has characters that nobody can see"
+	case utf8.RuneCountInString(name) > longestName:
+		why = fmt.Sprintf("It's longer than %d characters", longestName)
+	case strings.HasPrefix(name, "-"):
+		why = "It would look like an option"
+	case strings.Contains(name, "://") || addressWithPort.MatchString(name):
+		why = "It would look like an address"
+	}
+	if why != "" {
+		return fmt.Errorf("%q can't be the name of a phone. %s", name, why)
 	}
 	return nil
+}
+
+// hidden is whether a character could change what the terminal shows, for example turn the text around.
+func hidden(r rune) bool {
+	return unicode.IsControl(r) || (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069)
+}
+
+// quoted is a name the way it has to be typed.
+func quoted(name string) string {
+	plain := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("._:/[]-", r)
+	}
+	if strings.ContainsFunc(name, func(r rune) bool { return !plain(r) }) {
+		return `"` + name + `"`
+	}
+	return name
 }
 
 // connect finds the phone that a command is for.
@@ -26,7 +59,7 @@ func (a *app) connect() (*client, error) {
 		if a.phone != "" {
 			return nil, errors.New("LDH_URL already says which phone. Leave out --phone, or LDH_URL")
 		}
-		return newClient(login{Address: address, Key: a.env("LDH_KEY"), AccessID: a.env("LDH_ACCESS_ID"), AccessSecret: a.env("LDH_ACCESS_SECRET")})
+		return newClient(login{Address: address, Key: a.env("LDH_KEY"), AccessID: a.env("LDH_ACCESS_ID"), AccessSecret: a.env("LDH_ACCESS_SECRET"), Certificate: a.env("LDH_CERTIFICATE")})
 	}
 	saved, err := readPhones(a.config)
 	if err != nil {
@@ -56,7 +89,7 @@ func (a *app) login(words []string) error {
 	}
 	l := login{Address: words[len(words)-1]}
 	if len(words) == 2 {
-		l.Name = words[0]
+		l.Name = strings.TrimSpace(words[0])
 		if err := checkName(l.Name); err != nil {
 			return err
 		}
@@ -69,18 +102,23 @@ func (a *app) login(words []string) error {
 		return err
 	}
 	l.Address = c.address.String()
-	if len(words) == 1 && l.Name == "" {
-		for _, known := range saved.all() {
-			if known.Address == l.Address {
+	for _, known := range saved.all() {
+		if known.Address == l.Address {
+			if l.Name == "" {
 				l.Name = known.Name
-				break
 			}
+			// Unless there are new ones.
+			l.Certificate, l.AccessID, l.AccessSecret = known.Certificate, known.AccessID, known.AccessSecret
+			break
 		}
 	}
 	if known, err := saved.pick(l.name()); err == nil && known.Address != l.Address {
 		if err := a.confirm(fmt.Sprintf("Replace %s at %s with the phone at %s?", known.name(), known.Address, l.Address)); err != nil {
 			return err
 		}
+	}
+	if l.Certificate, err = a.trust(l); err != nil {
+		return err
 	}
 	if c.address.Scheme == "http" && !isLoopback(c.address.Hostname()) {
 		fmt.Fprintln(a.err, "This connection isn't encrypted. Use it only on a network you trust.")
@@ -93,7 +131,7 @@ func (a *app) login(words []string) error {
 			return err
 		}
 	}
-	if l.Key, err = a.secret("Key from the app, under Admin page: "); err != nil {
+	if l.Key, err = a.secret("Key from the app, under Connect > Admin page: "); err != nil {
 		return err
 	}
 	if c, err = newClient(l); err != nil {
@@ -181,7 +219,7 @@ func (a *app) rename(words []string) error {
 	if err != nil {
 		return err
 	}
-	name := words[1]
+	name := strings.TrimSpace(words[1])
 	if err := checkName(name); err != nil {
 		return err
 	}
