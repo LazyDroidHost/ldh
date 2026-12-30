@@ -416,7 +416,8 @@ func public(key *ecdsa.PrivateKey) (encoded []byte, fingerprint string, err erro
 	return encoded, hex.EncodeToString(sum[:]), err
 }
 
-var repoShape = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
+// On a git server, it can have more parts, such as the groups on GitLab.
+var repoShape = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$`)
 
 // message is what gets signed. ProgramSignature.kt in the app has the same.
 func message(repo, tag, sum string) []byte {
@@ -427,6 +428,9 @@ func (a *app) sign(words []string) error {
 	path, repo, tag := words[0], words[1], words[2]
 	if !repoShape.MatchString(repo) {
 		return fmt.Errorf("%q isn't a repository like owner/repo", repo)
+	}
+	if host, rest, _ := strings.Cut(repo, "/"); strings.Contains(host, ".") && strings.Contains(rest, "/") {
+		fmt.Fprintf(a.err, "If %s is the git server, leave it out: the phone expects %s.\n", host, rest)
 	}
 	if filepath.Base(path) != "ldh-app.zip" {
 		return errors.New("the file has to be called ldh-app.zip, or phones don't find it")

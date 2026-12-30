@@ -33,14 +33,18 @@ const usage = `ldh manages a phone that runs LazyDroidHost.
   ldh stop                         Put all websites to sleep. The phone still answers
   ldh start                        Wake them up again
   ldh show <site>                  One website, with its versions
-  ldh add <owner/repo>             Add a website and install its newest release
+  ldh add <repository> [name=value...]
+                                   Add a website and install its newest version. For GitHub's
+                                   releases, owner/repo is enough. For a git server that the phone
+                                   has a login for, give the address, as for git clone
   ldh install <site>               Install the newest release now
   ldh check <site>                 Only look for a new release
   ldh rollback <site> [version]    Go live with another version, or else the one before
   ldh set <site> name=value...     Change repo, port, updates, single-page-app, local-network,
                                    temporary-address, position, its place in the list, runner, which
                                    one a new web app shares with others, https, https-port,
-                                   certificate, or allow-unsigned
+                                   certificate, allow-unsigned, branch, or git-server, with none
+                                   for GitHub's releases
   ldh app-settings <site> [NAME=value | NAME ...]
                                    What a web app wants to know. For a secret, give only its
                                    name, and ldh asks for it. NAME= goes back to the default
@@ -54,6 +58,7 @@ const usage = `ldh manages a phone that runs LazyDroidHost.
   ldh settings [name=value...]     Show or change start-with-phone, app-updates, own-domain,
                                    statistics, app-log-days and website-log-days
   ldh certificates                 Those for HTTPS on the local network. Add them on the phone
+  ldh git-servers                  Those that websites can come from. Add them on the phone
   ldh token                        Enter a new token for the tunnel of your own domain
   ldh backup [file]                Save the websites and settings
   ldh restore <file>               Replace the websites and settings with a backup
@@ -196,6 +201,7 @@ func (a *app) run(args []string) error {
 		"logs":         {0, 1, a.logs},
 		"clear-log":    {0, 1, a.clearLog},
 		"certificates": {0, 0, a.certificates},
+		"git-servers":  {0, 0, a.gitServers},
 		"token":        {0, 0, a.token},
 		"backup":       {0, 1, a.backup},
 		"restore":      {1, 1, a.restore},
@@ -230,6 +236,14 @@ func (a *app) raw(answer []byte) bool {
 		fmt.Fprintln(a.out, strings.TrimSpace(string(answer)))
 	}
 	return a.json
+}
+
+// rawPart prints one field of an answer, as the phone has written it.
+func (a *app) rawPart(answer []byte, field string) error {
+	var parts map[string]json.RawMessage
+	err := json.Unmarshal(answer, &parts)
+	a.raw(parts[field])
+	return err
 }
 
 func (a *app) status([]string) error {
@@ -329,16 +343,15 @@ func (a *app) tooOld(s status) error {
 // certificates shows those on the phone. Only there can anybody add one, so that its key doesn't travel.
 func (a *app) certificates([]string) error {
 	var s status
-	if _, err := a.client.call("GET", "status", nil, &s); err != nil {
+	answer, err := a.client.call("GET", "status", nil, &s)
+	if err != nil {
 		return err
 	}
 	if s.Certificates == nil {
 		return a.tooOld(s)
 	}
 	if a.json {
-		text, err := json.Marshal(s.Certificates)
-		a.raw(text)
-		return err
+		return a.rawPart(answer, "certificates")
 	}
 	if len(s.Certificates) == 0 {
 		fmt.Fprintln(a.out, "No certificates yet. Add one in the app, under Connect > Certificates.")
@@ -363,6 +376,50 @@ func (a *app) certificates([]string) error {
 			fmt.Fprintf(table, "  expires\t%s\n", time.UnixMilli(*c.ExpiresAt).Format("2006-01-02"))
 		}
 		fmt.Fprintf(table, "  used by\t%s\n  fingerprint\t%s\n", orNothing(users), or(c.Fingerprint, "can't be read. Replace it in the app"))
+	}
+	return table.Flush()
+}
+
+// gitServers shows those on the phone, with the keys that they have to know. Only on the phone can anybody add one, so that its
+// login doesn't travel.
+func (a *app) gitServers([]string) error {
+	var s status
+	answer, err := a.client.call("GET", "status", nil, &s)
+	if err != nil {
+		return err
+	}
+	if s.GitServers == nil {
+		return a.tooOld(s)
+	}
+	if a.json {
+		return a.rawPart(answer, "gitServers")
+	}
+	if len(s.GitServers) == 0 {
+		fmt.Fprintln(a.out, "No git servers yet. Add one in the app, under Settings > Git servers.")
+		return nil
+	}
+	table := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
+	for i, server := range s.GitServers {
+		if i > 0 {
+			fmt.Fprintln(table)
+		}
+		var users []string
+		for _, site := range s.Sites {
+			if slices.Contains(server.Sites, site.ID) {
+				users = append(users, site.label())
+			}
+		}
+		login := map[string]string{"ssh-key": "SSH key", "password": "password or token"}[server.Login]
+		if login == "" {
+			login = server.Login
+		}
+		if !server.Ready {
+			login += ", but it isn't on the phone. Enter it there again"
+		}
+		fmt.Fprintf(table, "%s\n  address\t%s\n  login\t%s\n  used by\t%s\n", server.Name, server.Address, login, orNothing(users))
+		if server.PublicKey != nil {
+			fmt.Fprintf(table, "  public key\t%s\n", *server.PublicKey)
+		}
 	}
 	return table.Flush()
 }
@@ -397,9 +454,26 @@ func (a *app) print(site site) error {
 		a.raw(answer)
 		return err
 	}
+	// The names of these are only there.
+	var s status
+	if site.Certificate != nil || site.GitServer != nil {
+		if _, err := a.client.call("GET", "status", nil, &s); err != nil {
+			return err
+		}
+	}
 	table := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
-	fmt.Fprintf(table, "repo\t%s\nid\t%s\nport\t%d\nupdates\t%s\nsingle-page-app\t%t\nlocal-network\t%t\ntemporary-address\t%t\n",
-		or(site.Repo, "-"), site.ID, site.Port, site.Updates, site.SinglePageApp, site.LocalNetwork, site.TemporaryAddress)
+	fmt.Fprintf(table, "repo\t%s\n", or(site.Repo, "-"))
+	if site.GitServer != nil {
+		name := "gone. Choose one of ldh git-servers"
+		for _, server := range s.GitServers {
+			if server.ID == *site.GitServer {
+				name = server.Name
+			}
+		}
+		fmt.Fprintf(table, "branch\t%s\ngit-server\t%s\n", or(site.Branch, "-"), name)
+	}
+	fmt.Fprintf(table, "id\t%s\nport\t%d\nupdates\t%s\nsingle-page-app\t%t\nlocal-network\t%t\ntemporary-address\t%t\n",
+		site.ID, site.Port, site.Updates, site.SinglePageApp, site.LocalNetwork, site.TemporaryAddress)
 	if site.HTTPS != nil {
 		fmt.Fprintf(table, "https\t%t\n", *site.HTTPS)
 	}
@@ -407,10 +481,6 @@ func (a *app) print(site site) error {
 		fmt.Fprintf(table, "https-port\t%d\n", *site.HTTPSPort)
 	}
 	if site.Certificate != nil {
-		var s status
-		if _, err := a.client.call("GET", "status", nil, &s); err != nil {
-			return err
-		}
 		name := "gone. Choose one of ldh certificates"
 		for _, c := range s.Certificates {
 			if c.ID == *site.Certificate {
@@ -799,6 +869,7 @@ var siteNames = map[string]string{
 	"repo": "repo", "port": "port", "updates": "updates", "single-page-app": "singlePageApp",
 	"local-network": "localNetwork", "temporary-address": "temporaryAddress", "position": "position", "runner": "runner",
 	"https": "https", "https-port": "httpsPort", "certificate": "certificate", "allow-unsigned": "allowUnsigned",
+	"git-server": "gitServer", "branch": "branch",
 }
 var settingNames = map[string]string{"start-with-phone": "startWithPhone", "app-updates": "appUpdates", "own-domain": "ownDomain", "statistics": "statistics",
 	"app-log-days": "appLogDays", "website-log-days": "siteLogDays"}
@@ -814,7 +885,9 @@ func fieldsOf(words []string, names map[string]string) (map[string]any, error) {
 		}
 		number, err := strconv.Atoi(value)
 		switch {
-		case field == "repo" || field == "certificate":
+		case field == "gitServer" && value == "none":
+			fields[field] = nil
+		case field == "repo" || field == "certificate" || field == "gitServer" || field == "branch":
 			fields[field] = value
 		case (field == "port" || field == "httpsPort" || field == "position" || field == "runner" || strings.HasSuffix(field, "Days")) && err == nil:
 			fields[field] = number
