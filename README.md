@@ -4,7 +4,7 @@
 update websites, go back to an older version, and see statistics and logs. `ldh` also checks, packs and signs
 [web apps](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/WEB-APPS.md).
 
-> **In development**, like the app. It works with the test builds of LazyDroidHost from `v0.1.0-beta.11` on. If the app on
+> **A release candidate for 1.0**, like the app. It works with LazyDroidHost from `v0.1.0-beta.11` on. If the app on
 > the phone is too old for a command, `ldh` says so.
 
 ## Install
@@ -44,6 +44,19 @@ ldh status
 `ldh login --access`, with a
 [service token](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/ADMIN.md#protect-it-with-cloudflare-access).
 
+### With HTTPS
+
+If HTTPS is on for the admin page, use the address with `https`:
+
+```sh
+ldh login https://192.168.1.50:8489
+```
+
+If the phone has made its certificate itself, no other computer knows it. So `ldh` shows its fingerprint, a long line of
+letters and numbers, and asks you to compare it with the one in the app, under **Connect > Admin page > HTTPS**. Until you
+say yes, it sends nothing. After that, it only talks to a phone with this certificate. If the phone gets a new one, log in
+again.
+
 ## Several phones
 
 Give each phone a name when you connect to it. The newest one is in use: all commands are for that phone, until you
@@ -60,6 +73,7 @@ ldh --phone office status
 - `--phone` is only for this one command. The phone in use stays the same.
 - A phone without a name goes by its address, such as `192.168.1.50:8089`. That's also the case for the phone you were
   connected to before `ldh` knew several. To give it a name: `ldh rename 192.168.1.50:8089 attic`.
+- A name can have spaces and symbols. In the terminal, it then needs quotes: `ldh login "A8+ (local)" http://192.168.1.50:8089`.
 - If the key of a phone has changed, `ldh login attic` asks for the new one. `ldh login attic <address>` is for a new address.
 - `ldh logout` forgets the phone in use, and `ldh logout attic` that one.
 - Before `ldh` removes or replaces something, it asks, and says on which phone.
@@ -89,6 +103,9 @@ ldh --phone office status
 | `ldh set blog runner=1` | Lets a new web app share a Runner with others |
 | `ldh app-settings blog` | Shows what a web app wants to know, and your answers |
 | `ldh app-settings blog SMTP_PORT=25 SMTP_PASSWORD` | Changes them. For a secret, give only its name, and `ldh` asks for it |
+| `ldh set blog https=on certificate="Home"` | Encrypts the connections to a website on the local network. Needs a certificate on the phone |
+| `ldh set blog allow-unsigned=on` | Also runs web apps that nobody has signed. [What that means](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/WEB-APPS.md#without-a-signature) |
+| `ldh certificates` | Shows the certificates on the phone, who uses them, and when they expire. You add and replace them in the app |
 | `ldh settings app-updates=automatic` | Shows or changes the settings of the app |
 | `ldh token` | Enters a new tunnel token |
 | `ldh backup phone.json`, `ldh restore phone.json` | Saves and restores the websites and settings |
@@ -100,7 +117,8 @@ A website is its repository, name, port or ID. `ldh help` has the rest.
 ## In a script
 
 - Set `LDH_URL` and `LDH_KEY` instead of a login, and for Cloudflare Access `LDH_ACCESS_ID` and `LDH_ACCESS_SECRET`.
-  They come before the saved phones.
+  They come before the saved phones. If the phone has a certificate of its own, put its fingerprint in `LDH_CERTIFICATE`.
+- To log in without a question about the certificate, give the fingerprint with `--certificate`.
 - With saved phones, name the phone, for example `ldh --phone attic install blog`. Otherwise it's the one in use.
 - Add `--json` to get the phone's answer as JSON.
 - If something goes wrong, the exit code is 1.
@@ -120,7 +138,7 @@ gofmt -l . && go vet ./... && go test ./... && go build -o ldh .
 **The rules for web apps are in the app too.** `testdata/web-app-examples.json` has examples that both have to accept or
 refuse. Change it in both repositories.
 
-**Releases (maintainers):** push a version tag, such as `v0.1.0-beta.19`, or `v0.1.0` for a full release. The workflow
+**Releases (maintainers):** push a version tag, such as `v1.0.0-rc.1`, or `v1.0.0` for a full release. The workflow
 builds the files above and publishes them with their checksums. The versions are apart from those of the app. Don't rename
 the files: scripts download them.
 

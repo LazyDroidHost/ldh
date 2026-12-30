@@ -2,7 +2,6 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -10,6 +9,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -38,8 +38,9 @@ const usage = `ldh manages a phone that runs LazyDroidHost.
   ldh check <site>                 Only look for a new release
   ldh rollback <site> [version]    Go live with another version, or else the one before
   ldh set <site> name=value...     Change repo, port, updates, single-page-app, local-network,
-                                   temporary-address, position, its place in the list, or runner,
-                                   which one a new web app shares with others
+                                   temporary-address, position, its place in the list, runner, which
+                                   one a new web app shares with others, https, https-port,
+                                   certificate, or allow-unsigned
   ldh app-settings <site> [NAME=value | NAME ...]
                                    What a web app wants to know. For a secret, give only its
                                    name, and ldh asks for it. NAME= goes back to the default
@@ -52,6 +53,7 @@ const usage = `ldh manages a phone that runs LazyDroidHost.
 
   ldh settings [name=value...]     Show or change start-with-phone, app-updates, own-domain,
                                    statistics, app-log-days and website-log-days
+  ldh certificates                 Those for HTTPS on the local network. Add them on the phone
   ldh token                        Enter a new token for the tunnel of your own domain
   ldh backup [file]                Save the websites and settings
   ldh restore <file>               Replace the websites and settings with a backup
@@ -65,6 +67,7 @@ For those who make web apps with a program:
                                    Sign an ldh-app.zip for one release
 
 A <site> is its repository, name, port or ID. A <phone> is its name, or its address if it has none.
+A name with spaces needs quotes: ldh use "Living room"
 
 Options:
   --phone    Only this command is for another phone: ldh --phone attic status
@@ -78,9 +81,12 @@ Options:
   --json     Show the phone's answer as JSON
   --yes      Don't ask before removing or replacing something
   --access   With login: also ask for a Cloudflare Access service token
+  --certificate
+             With login: the fingerprint of the phone's own certificate, so that ldh needn't ask
 
-Instead of a login, for example in a script, set LDH_URL and LDH_KEY, and for Cloudflare Access
-LDH_ACCESS_ID and LDH_ACCESS_SECRET. Instead of a file with the key, set LDH_SIGNING_KEY.
+Instead of a login, for example in a script, set LDH_URL and LDH_KEY, for Cloudflare Access
+LDH_ACCESS_ID and LDH_ACCESS_SECRET, and for a certificate of the phone's own LDH_CERTIFICATE
+with its fingerprint. Instead of a file with the key, set LDH_SIGNING_KEY.
 
 Guide: https://github.com/LazyDroidHost/ldh-cli
 `
@@ -103,6 +109,7 @@ type app struct {
 	key                    string
 	phone                  string
 	span                   string
+	certificate            string
 	client                 *client
 }
 
@@ -122,6 +129,7 @@ func (a *app) run(args []string) error {
 	flags.BoolVar(&a.yes, "yes", false, "")
 	flags.BoolVar(&a.access, "access", false, "")
 	flags.StringVar(&a.span, "range", "24h", "")
+	flags.StringVar(&a.certificate, "certificate", "", "")
 	flags.BoolVar(&a.follow, "follow", false, "")
 	flags.BoolVar(&a.errors, "errors", false, "")
 	flags.BoolVar(&a.noBots, "no-bots", false, "")
@@ -187,6 +195,7 @@ func (a *app) run(args []string) error {
 		"clear-stats":  {0, 1, a.clearStats},
 		"logs":         {0, 1, a.logs},
 		"clear-log":    {0, 1, a.clearLog},
+		"certificates": {0, 0, a.certificates},
 		"token":        {0, 0, a.token},
 		"backup":       {0, 1, a.backup},
 		"restore":      {1, 1, a.restore},
@@ -296,7 +305,7 @@ func (a *app) awake(on bool) error {
 		return err
 	}
 	if s.Awake == nil {
-		return fmt.Errorf("LazyDroidHost %s on %s can't do this yet. It needs a newer version: ldh update", s.App.Version, a.client.name())
+		return a.tooOld(s)
 	}
 	path, now := "stop", "asleep. ldh start wakes them up"
 	if on {
@@ -311,6 +320,58 @@ func (a *app) awake(on bool) error {
 	}
 	fmt.Fprintf(a.out, "The websites on %s are %s.\n", a.client.name(), now)
 	return nil
+}
+
+func (a *app) tooOld(s status) error {
+	return fmt.Errorf("LazyDroidHost %s on %s can't do this yet. It needs a newer version: ldh update", s.App.Version, a.client.name())
+}
+
+// certificates shows those on the phone. Only there can anybody add one, so that its key doesn't travel.
+func (a *app) certificates([]string) error {
+	var s status
+	if _, err := a.client.call("GET", "status", nil, &s); err != nil {
+		return err
+	}
+	if s.Certificates == nil {
+		return a.tooOld(s)
+	}
+	if a.json {
+		text, err := json.Marshal(s.Certificates)
+		a.raw(text)
+		return err
+	}
+	if len(s.Certificates) == 0 {
+		fmt.Fprintln(a.out, "No certificates yet. Add one in the app, under Connect > Certificates.")
+		return nil
+	}
+	table := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
+	for i, c := range s.Certificates {
+		if i > 0 {
+			fmt.Fprintln(table)
+		}
+		var users []string
+		for _, site := range s.Sites {
+			if slices.Contains(c.Sites, site.ID) {
+				users = append(users, site.label())
+			}
+		}
+		if c.Admin {
+			users = append(users, "the admin page")
+		}
+		fmt.Fprintf(table, "%s\n  valid for\t%s\n", c.Name, orNothing(c.Names))
+		if c.ExpiresAt != nil {
+			fmt.Fprintf(table, "  expires\t%s\n", time.UnixMilli(*c.ExpiresAt).Format("2006-01-02"))
+		}
+		fmt.Fprintf(table, "  used by\t%s\n  fingerprint\t%s\n", orNothing(users), or(c.Fingerprint, "can't be read. Replace it in the app"))
+	}
+	return table.Flush()
+}
+
+func orNothing(list []string) string {
+	if len(list) == 0 {
+		return "nothing"
+	}
+	return strings.Join(list, ", ")
 }
 
 func (a *app) troubles(site site) {
@@ -339,6 +400,28 @@ func (a *app) print(site site) error {
 	table := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(table, "repo\t%s\nid\t%s\nport\t%d\nupdates\t%s\nsingle-page-app\t%t\nlocal-network\t%t\ntemporary-address\t%t\n",
 		or(site.Repo, "-"), site.ID, site.Port, site.Updates, site.SinglePageApp, site.LocalNetwork, site.TemporaryAddress)
+	if site.HTTPS != nil {
+		fmt.Fprintf(table, "https\t%t\n", *site.HTTPS)
+	}
+	if site.HTTPSPort != nil {
+		fmt.Fprintf(table, "https-port\t%d\n", *site.HTTPSPort)
+	}
+	if site.Certificate != nil {
+		var s status
+		if _, err := a.client.call("GET", "status", nil, &s); err != nil {
+			return err
+		}
+		name := *site.Certificate
+		for _, c := range s.Certificates {
+			if c.ID == name {
+				name = c.Name
+			}
+		}
+		fmt.Fprintf(table, "certificate\t%s\n", name)
+	}
+	if site.AllowUnsigned != nil {
+		fmt.Fprintf(table, "allow-unsigned\t%t\n", *site.AllowUnsigned)
+	}
 	for _, address := range site.Addresses {
 		fmt.Fprintf(table, "address\t%s\n", address.URL)
 	}
@@ -353,6 +436,8 @@ func (a *app) print(site site) error {
 		fmt.Fprintf(table, "program\t%s\n", state)
 		if p.Signer != nil {
 			fmt.Fprintf(table, "signed with\t%s\n", *p.Signer)
+		} else if site.AllowUnsigned != nil {
+			fmt.Fprintln(table, "signed with\tnothing. Nobody knows who made it")
 		}
 	}
 	for _, v := range site.Versions {
@@ -657,15 +742,36 @@ func (a *app) confirm(question string) error {
 	if a.yes {
 		return nil
 	}
-	fmt.Fprint(a.err, question+" [y/N] ")
-	answer, err := bufio.NewReader(a.in).ReadString('\n')
-	if answer = strings.ToLower(strings.TrimSpace(answer)); answer == "y" || answer == "yes" {
+	yes, answered := a.agree(question)
+	switch {
+	case yes:
 		return nil
-	}
-	if err != nil && answer == "" {
+	case !answered:
 		return errors.New("nobody there to ask. Use --yes")
 	}
 	return errors.New("nothing changed")
+}
+
+// agree also says whether anybody was there to answer.
+func (a *app) agree(question string) (yes, answered bool) {
+	fmt.Fprint(a.err, question+" [y/N] ")
+	answer, err := a.line()
+	answer = strings.ToLower(answer)
+	return answer == "y" || answer == "yes", err == nil || answer != ""
+}
+
+// line reads no further than the end of the line. What follows may be the answer to the next question.
+func (a *app) line() (string, error) {
+	var line []byte
+	for one := make([]byte, 1); ; {
+		n, err := a.in.Read(one)
+		if n > 0 && one[0] != '\n' {
+			line = append(line, one[0])
+		}
+		if err != nil || (n > 0 && one[0] == '\n') {
+			return strings.TrimSpace(string(line)), err
+		}
+	}
 }
 
 func (a *app) askSecret(prompt string) (string, error) {
@@ -676,17 +782,9 @@ func (a *app) askSecret(prompt string) (string, error) {
 		return strings.TrimSpace(string(text)), err
 	}
 	// From a pipe, for example out of a password manager. One line for each question.
-	var line []byte
-	for one := make([]byte, 1); ; {
-		n, err := a.in.Read(one)
-		if n > 0 && one[0] != '\n' {
-			line = append(line, one[0])
-		}
-		if err != nil || (n > 0 && one[0] == '\n') {
-			fmt.Fprintln(a.err)
-			return strings.TrimSpace(string(line)), nil
-		}
-	}
+	line, _ := a.line()
+	fmt.Fprintln(a.err)
+	return line, nil
 }
 
 func or(text *string, otherwise string) string {
@@ -700,6 +798,7 @@ func or(text *string, otherwise string) string {
 var siteNames = map[string]string{
 	"repo": "repo", "port": "port", "updates": "updates", "single-page-app": "singlePageApp",
 	"local-network": "localNetwork", "temporary-address": "temporaryAddress", "position": "position", "runner": "runner",
+	"https": "https", "https-port": "httpsPort", "certificate": "certificate", "allow-unsigned": "allowUnsigned",
 }
 var settingNames = map[string]string{"start-with-phone": "startWithPhone", "app-updates": "appUpdates", "own-domain": "ownDomain", "statistics": "statistics",
 	"app-log-days": "appLogDays", "website-log-days": "siteLogDays"}
@@ -715,12 +814,14 @@ func fieldsOf(words []string, names map[string]string) (map[string]any, error) {
 		}
 		number, err := strconv.Atoi(value)
 		switch {
-		case (field == "port" || field == "position" || field == "runner" || strings.HasSuffix(field, "Days")) && err == nil:
+		case field == "repo" || field == "certificate":
+			fields[field] = value
+		case (field == "port" || field == "httpsPort" || field == "position" || field == "runner" || strings.HasSuffix(field, "Days")) && err == nil:
 			fields[field] = number
-		case field != "repo" && (value == "on" || value == "true" || value == "yes"):
+		case value == "on" || value == "true" || value == "yes":
 			fields[field] = true
 		// "off" is also one of the values for updates.
-		case field != "repo" && field != "updates" && field != "appUpdates" && (value == "off" || value == "false" || value == "no"):
+		case field != "updates" && field != "appUpdates" && (value == "off" || value == "false" || value == "no"):
 			fields[field] = false
 		default:
 			fields[field] = value

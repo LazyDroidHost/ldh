@@ -157,12 +157,40 @@ func TestLoginAgain(t *testing.T) {
 	before := c.file()
 	c.env["secret"] = "bad"
 	c.fails("The key is missing or wrong.", "login", "cellar", attic.URL)
-	for _, name := range []string{"", "http://192.168.1.50:8089", "a b", "a:1", "\x1b[2J"} {
+	for _, name := range []string{"", "http://192.168.1.50:8089", " ", "a:1", "\x1b[2J", "a\u202eb", strings.Repeat("ä", 41)} {
 		c.fails("can't be the name of a phone", "login", name, attic.URL)
 	}
 	if c.file() != before {
 		t.Error("the file has changed")
 	}
+}
+
+func TestFreeNames(t *testing.T) {
+	fold, tab := named(t, "Fold"), named(t, "Tab")
+	c := newComputer(t)
+	c.ldh("login", " A8+ (local) ", fold.URL)
+	c.ldh("login", "Büro: ☎ 2nd floor", tab.URL)
+	contains(t, c.ldh("phones"), "A8+ (local)        "+fold.URL, "Büro: ☎ 2nd floor  "+tab.URL+"  in use")
+	contains(t, c.ldh("use", "a8+ (LOCAL)"), "Commands are now for A8+ (local)")
+	contains(t, c.ldh("status"), "A8+ (local): Fold")
+	c.ldh("rename", "A8+ (local)", strings.Repeat("ä", 40))
+	c.fails("another phone is already called", "rename", strings.Repeat("Ä", 40), "BÜRO: ☎ 2nd floor")
+	for name, want := range map[string]string{"attic": "attic", "a.b_c-d": "a.b_c-d", "A8+": `"A8+"`, "a b": `"a b"`} {
+		if got := quoted(name); got != want {
+			t.Errorf("%s: got %s", name, got)
+		}
+	}
+}
+
+func TestLoginKeepsAccess(t *testing.T) {
+	p := named(t, "Fold")
+	c := newComputer(t)
+	os.MkdirAll(filepath.Dir(c.env["config"]), 0o700)
+	if err := os.WriteFile(c.env["config"], []byte(`{"name":"attic","address":"`+p.URL+`","key":"old","accessId":"i","accessSecret":"s"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.ldh("login", "attic")
+	contains(t, c.file(), `"accessId": "i"`, `"accessSecret": "s"`, `"key": "good"`)
 }
 
 func TestRename(t *testing.T) {
