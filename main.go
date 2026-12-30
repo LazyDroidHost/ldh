@@ -411,9 +411,9 @@ func (a *app) print(site site) error {
 		if _, err := a.client.call("GET", "status", nil, &s); err != nil {
 			return err
 		}
-		name := *site.Certificate
+		name := "gone. Choose one of ldh certificates"
 		for _, c := range s.Certificates {
-			if c.ID == name {
+			if c.ID == *site.Certificate {
 				name = c.Name
 			}
 		}
