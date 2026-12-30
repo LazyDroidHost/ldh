@@ -4,12 +4,9 @@
 update websites, go back to an older version, and see statistics and logs. `ldh` also checks, packs and signs
 [web apps](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/WEB-APPS.md).
 
-> **A release candidate for 1.0**, like the app. It works with LazyDroidHost from `v0.1.0-beta.11` on. If the app on
-> the phone is too old for a command, `ldh` says so.
-
 ## Install
 
-`ldh` is one file. Download it from the [Releases page](https://github.com/LazyDroidHost/ldh-cli/releases):
+`ldh` is one file. Download it from the [newest release](https://github.com/LazyDroidHost/ldh-cli/releases/latest):
 
 | Computer | File |
 | --- | --- |
@@ -27,7 +24,7 @@ sudo mv ldh-macos-arm64 /usr/local/bin/ldh
 
 If macOS says that it can't check the program, run `xattr -d com.apple.quarantine /usr/local/bin/ldh` once.
 
-Up to `v0.1.0-beta.18`, `ldh` came with the releases of the app. To update, replace the file. Your login stays.
+**To update,** replace the file. Your login stays. `ldh version` says which one you have.
 
 ## Connect
 
@@ -80,6 +77,19 @@ ldh --phone office status
 - `ldh logout` forgets the phone in use, and `ldh logout attic` that one.
 - Before `ldh` removes or replaces something, it asks, and says on which phone.
 
+## Make a web app
+
+`ldh` checks and packs web apps, and signs them for your users. This needs no phone:
+
+```sh
+ldh new-key                                     # once
+ldh pack build                                  # makes ldh-app.zip
+ldh sign ldh-app.zip me/guestbook v1.0.0        # makes ldh-app.zip.sig
+```
+
+[Bring your own](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/BRING-YOUR-OWN.md) says if your project fits, and has a text for AI agents. The rules are in
+[Making one](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/WEB-APPS.md#making-one).
+
 ## Commands
 
 | Command | What it does |
@@ -88,7 +98,7 @@ ldh --phone office status
 | `ldh use attic` | Chooses the phone that the commands are for |
 | `ldh rename attic cellar` | Gives a phone another name |
 | `ldh status` | Shows the phone and its websites |
-| `ldh stop`, `ldh start` | Puts all websites to sleep, and wakes them up again. While they sleep, nobody can open them, but the phone still answers `ldh`. Needs an app newer than `v0.1.0-beta.19` |
+| `ldh stop`, `ldh start` | Puts all websites to sleep, and wakes them up again. While they sleep, nobody can open them, but the phone still answers `ldh`. |
 | `ldh show blog` | Shows one website, with its versions |
 | `ldh add me/blog` | Adds a website and installs its newest release |
 | `ldh install blog` | Installs the newest release now, and waits for it |
@@ -112,9 +122,10 @@ ldh --phone office status
 | `ldh token` | Enters a new tunnel token |
 | `ldh backup phone.json`, `ldh restore phone.json` | Saves and restores the websites and settings |
 | `ldh update` | Updates the app |
-| `ldh new-key`, `ldh pack`, `ldh sign` | For [making a web app](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/WEB-APPS.md#making-one). They need no phone |
+| `ldh pack`, `ldh new-key`, `ldh sign` | For [making a web app](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/WEB-APPS.md#making-one). They need no phone |
 
-A website is its repository, name, port or ID. `ldh help` has the rest.
+A website is its repository, name, port or ID. `ldh help` has the rest. If the app on the phone is too old for a command, `ldh`
+says so.
 
 ## In a script
 
@@ -140,7 +151,7 @@ gofmt -l . && go vet ./... && go test ./... && go build -o ldh .
 **The rules for web apps are in the app too.** `testdata/web-app-examples.json` has examples that both have to accept or
 refuse. Change it in both repositories.
 
-**Releases (maintainers):** push a version tag, such as `v1.0.0-rc.1`, or `v1.0.0` for a full release. The workflow
+**Releases (maintainers):** push a version tag, such as `v1.1.0-rc.1` for a test version, or `v1.1.0` for a full release. The workflow
 builds the files above and publishes them with their checksums. The versions are apart from those of the app. Don't rename
 the files: scripts download them.
 
