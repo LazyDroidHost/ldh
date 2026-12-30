@@ -231,10 +231,11 @@ When the owning doc lies inside a nested root, make the update there — but say
 - A certificate that the computer doesn't trust needs a person who compares the fingerprint, or `--certificate`. `--yes` is no answer to that, and nothing is sent before. Later, only that certificate works, or one that the computer trusts.
 - A phone's name can be nearly anything, but never look like an address or an option, or hide characters. The companion app has the same rule.
 - The key never follows a redirect: Cloudflare Access redirects to another server.
+- `login` asks once without the key whether Cloudflare Access is in front, and only then asks for a service token. The key never goes to Access without one.
 - Older and newer apps have to work with it. A command that an older app doesn't know says so. Read only the fields you need, and leave the checks of values to the phone.
 - `new-key`, `pack` and `sign` need no phone and no login: they also run in GitHub Actions. A signing key never shows up on the screen, and an existing one is never overwritten.
 - `app-settings` doesn't take a secret as an argument, because it would stay in the history of the terminal. It asks instead.
-- What `pack` accepts, a phone has to accept too. The rules are in the app's `docs/WEB-APPS.md`, and the phone's side is in its `program` package. `testdata/web-app-examples.json` is the same file in both repositories, with a test on each side: change both.
+- What `pack` accepts, a phone has to accept too. The phone reads JSON more strictly than Go does: capital letters, null and empty text matter. The rules are in the app's `docs/WEB-APPS.md`, and the phone's side is in its `program` package. `testdata/web-app-examples.json` is the same file in both repositories, with a test on each side: change both.
 - Scripts use it. Don't rename commands, options, variables or the files of a release. Errors go to stderr, with exit code 1.
 
 ### Work Guidance

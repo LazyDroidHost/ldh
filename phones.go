@@ -82,6 +82,8 @@ func (a *app) warnURL() {
 	}
 }
 
+const accessGuide = "https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/ADMIN.md#protect-it-with-cloudflare-access"
+
 func (a *app) login(words []string) error {
 	saved, err := readPhones(a.config)
 	if err != nil {
@@ -122,6 +124,18 @@ func (a *app) login(words []string) error {
 	}
 	if c.address.Scheme == "http" && !isLoopback(c.address.Hostname()) {
 		fmt.Fprintln(a.err, "This connection isn't encrypted. Use it only on a network you trust.")
+	}
+	if !a.access && l.AccessID == "" {
+		// Asked for only now, because the certificate has to be right first.
+		if c, err = newClient(l); err != nil {
+			return err
+		}
+		if a.access, err = c.needsAccess(); err != nil {
+			return err
+		}
+		if a.access {
+			fmt.Fprintln(a.err, "Cloudflare Access is in front of this phone, so ldh needs a service token to get through. How to make one:\n"+accessGuide)
+		}
 	}
 	if a.access {
 		if l.AccessID, err = a.secret("Client ID of the service token: "); err != nil {

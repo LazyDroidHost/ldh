@@ -12,7 +12,8 @@
     "choice": {"program": "server", "settings": [{"name": "LOOK", "type": "choice", "choices": ["light", "dark"], "default": "dark"}]},
     "empty default": {"program": "server", "settings": [{"name": "LIMIT", "type": "number", "default": ""}]},
     "secret": {"program": "server", "settings": [{"name": "PASSWORD", "secret": true}]},
-    "made up": {"program": "server", "settings": [{"name": "KEY", "generate": true}]}
+    "made up": {"program": "server", "settings": [{"name": "KEY", "generate": true}]},
+    "null where nothing is fine": {"program": "server", "name": null, "health": null, "settings": [{"name": "A", "help": null, "default": null}]}
   },
   "refused": {
     "no program": {},
@@ -50,7 +51,17 @@
     "default isn't a number": {"program": "server", "settings": [{"name": "A", "type": "number", "default": "1e5"}]},
     "default isn't a switch": {"program": "server", "settings": [{"name": "A", "type": "switch", "default": "on"}]},
     "default isn't a choice": {"program": "server", "settings": [{"name": "A", "type": "choice", "choices": ["a"], "default": "b"}]},
-    "default is a list": {"program": "server", "settings": [{"name": "A", "default": ["a"]}]}
+    "default is a list": {"program": "server", "settings": [{"name": "A", "default": ["a"]}]},
+    "empty type": {"program": "server", "settings": [{"name": "A", "type": ""}]},
+    "null type": {"program": "server", "settings": [{"name": "A", "type": null}]},
+    "null label": {"program": "server", "settings": [{"name": "A", "label": null}]},
+    "null choices": {"program": "server", "settings": [{"name": "A", "choices": null}]},
+    "null switch": {"program": "server", "settings": [{"name": "A", "required": null}]},
+    "null settings": {"program": "server", "settings": null},
+    "empty setting": {"program": "server", "settings": [null]},
+    "empty health": {"program": "server", "health": ""},
+    "capital letters": {"Program": "server"},
+    "capital letters in a setting": {"program": "server", "settings": [{"Name": "A"}]}
   },
   "signature": {
     "repo": "Me/App",

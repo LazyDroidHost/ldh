@@ -40,9 +40,11 @@ ldh login http://192.168.1.50:8089
 ldh status
 ```
 
-`ldh login` saves the key in a file that only your user can read. If Cloudflare Access is in front of the phone, use
-`ldh login --access`, with a
-[service token](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/ADMIN.md#protect-it-with-cloudflare-access).
+`ldh login` saves the key in a file that only your user can read.
+
+**If Cloudflare Access is in front of the phone**, `ldh` notices it and asks for a service token too. The app's guide says
+[how to make one](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/ADMIN.md#protect-it-with-cloudflare-access).
+To enter another one later, for example because it has expired: `ldh login --access` and the phone's address.
 
 ### With HTTPS
 
