@@ -438,6 +438,14 @@ func (a *app) troubles(site site) {
 	for _, problem := range site.Problems {
 		fmt.Fprintf(a.out, "%s: %s\n", site.Name, problem)
 	}
+	a.warn(site)
+}
+
+// warn says what in the live version can't be used. It's no failure: the website works.
+func (a *app) warn(site site) {
+	if warning := site.warning(); warning != "" {
+		fmt.Fprintf(a.out, "%s: %s\n", site.Name, warning)
+	}
 }
 
 func (a *app) show(words []string) error {
@@ -577,6 +585,7 @@ func (a *app) finish(id string, before *int64) error {
 				fmt.Fprintf(a.out, "%s of %s is ready: ldh install %s\n", *now.Available, now.Name, now.label())
 			case len(now.Problems) == 0:
 				fmt.Fprintf(a.out, "%s is at %s.\n", now.Name, or(now.Live, "the welcome page"))
+				a.warn(now)
 			}
 			for _, address := range now.Addresses {
 				fmt.Fprintln(a.out, address.URL)
@@ -623,6 +632,7 @@ func (a *app) rollback(words []string) error {
 					return a.print(site)
 				}
 				fmt.Fprintf(a.out, "%s is at %s.\n", site.Name, site.title(*target))
+				a.warn(site)
 				return nil
 			}
 		}
