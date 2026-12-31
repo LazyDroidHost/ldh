@@ -134,6 +134,9 @@ says so.
 
 - Set `LDH_URL` and `LDH_KEY` instead of a login, and for Cloudflare Access `LDH_ACCESS_ID` and `LDH_ACCESS_SECRET`.
   They come before the saved phones. If the phone has a certificate of its own, put its fingerprint in `LDH_CERTIFICATE`.
+- For a script that only looks, such as `ldh status --json`, use the
+  [read-only key](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/ADMIN.md#a-key-that-can-only-read). It can't change
+  anything, and needs LazyDroidHost v1.2.0 or newer.
 - To log in without a question about the certificate, give the fingerprint with `--certificate`.
 - With saved phones, name the phone, for example `ldh --phone attic install blog`. Otherwise it's the one in use.
 - Add `--json` to get the phone's answer as JSON.
