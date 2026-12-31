@@ -119,6 +119,8 @@ ldh sign ldh-app.zip me/guestbook v1.0.0        # makes ldh-app.zip.sig
 | `ldh rollback blog` | Goes back to the version before, or to the one you name |
 | `ldh set blog port=8095 local-network=on` | Changes settings of a website |
 | `ldh set blog position=1` | Moves a website to the top of the list |
+| `ldh set blog name="My blog"` | Gives a website a name of its own. With `name=`, it has that of its repository again |
+| `ldh set blog repo=me/new-name keep-data=on` | Takes a website from another repository. With `keep-data=on`, it's still the same web app, and keeps its data and settings. With `off`, it starts empty. Without it, `ldh` asks |
 | `ldh remove blog` | Removes a website from the phone |
 | `ldh stats`, `ldh stats blog` | Shows visits, errors, and what the app needs. Add `--range 7d`, `30d` or `12m` for more than 24 hours |
 | `ldh clear-stats blog` | Deletes these numbers, for one website or without a name for all |
@@ -136,7 +138,8 @@ ldh sign ldh-app.zip me/guestbook v1.0.0        # makes ldh-app.zip.sig
 | `ldh settings app-updates=automatic` | Shows or changes the settings of the app |
 | `ldh token` | Enters a new tunnel token |
 | `ldh backup phone.json`, `ldh restore phone.json` | Saves and restores the websites and settings |
-| `ldh update` | Updates the app |
+| `ldh runners` | Shows the [Runners](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/WEB-APPS.md#what-a-runner-is), their versions, and the web apps in them |
+| `ldh update` | Updates the app, and its Runners. On Android 11 and older, somebody has to do that on the phone |
 | `ldh pack`, `ldh new-key`, `ldh sign` | For [making a web app](https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/WEB-APPS.md#making-one). They need no phone |
 
 A website is its repository, name, port or ID. `ldh help` has the rest. If the app on the phone is too old for a command, `ldh`
