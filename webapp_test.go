@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -77,6 +78,75 @@ func TestPack(t *testing.T) {
 	}
 }
 
+func TestPackRefusesSecrets(t *testing.T) {
+	pack := func(name string) (target string, err error) {
+		folder := webApp(t, `{"program":"server"}`, map[string][]byte{"server": good, name: []byte("a")})
+		target = filepath.Join(t.TempDir(), "ldh-app.zip")
+		_, err = run(t, "", nil, "pack", folder, target)
+		return target, err
+	}
+	for _, name := range []string{".env", ".env.local", "web/.ENV.Production", ".env.example.local", "signing-key.pem", "server.key", "certs/Server.KEY", "a.p12", "a.pfx",
+		"a.jks", "a.keystore", "login.json", ".npmrc", ".netrc", ".pypirc", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".ssh/config", "home/.SSH/known_hosts",
+		".gnupg/a", ".aws/config"} {
+		target, err := pack(name)
+		wantError(t, err, "looks like a secret or key, so ldh won't pack it into a release")
+		// The folder is enough if everything in it is secret.
+		first, second, _ := strings.Cut(name, "/")
+		if !strings.Contains(err.Error(), first) || (!strings.HasPrefix(first, ".") && !strings.Contains(err.Error(), strings.Split(second, "/")[0])) {
+			t.Errorf("%s isn't in %q", name, err)
+		}
+		if left, _ := os.ReadDir(filepath.Dir(target)); len(left) != 0 {
+			t.Errorf("%s: left %v behind", name, left)
+		}
+	}
+	for _, name := range []string{".env.example", ".env.sample", ".ENV.Template", ".environment", "key", "web/keys.html", "id_rsa.pub", "ssh/config"} {
+		target, err := pack(name)
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		z, err := zip.OpenReader(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(z.File) != 3 {
+			t.Errorf("%s isn't in the package", name)
+		}
+		z.Close()
+	}
+}
+
+func TestPackRespectsUmask(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no umask")
+	}
+	if target := os.Getenv("LDH_TEST_PACK"); target != "" {
+		if _, err := run(t, "", nil, "pack", webApp(t, `{"program":"server"}`, map[string][]byte{"server": good}), target); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	// The umask is for a whole program, and Go can't change it on Windows, where this file has to compile too.
+	// So this test runs itself once more, in a shell with another umask.
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for mask, want := range map[string]os.FileMode{"077": 0o600, "027": 0o640, "022": 0o644} {
+		target := filepath.Join(t.TempDir(), "ldh-app.zip")
+		again := exec.Command("sh", "-c", `umask "$1" && exec "$0" -test.run='^TestPackRespectsUmask$'`, program, mask)
+		again.Env = append(os.Environ(), "LDH_TEST_PACK="+target)
+		if out, err := again.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		if info, err := os.Stat(target); err != nil {
+			t.Error(err)
+		} else if info.Mode().Perm() != want {
+			t.Errorf("umask %s: got %v, not %v", mask, info.Mode().Perm(), want)
+		}
+	}
+}
+
 func TestPackFindsMistakes(t *testing.T) {
 	const simple = `{"program":"server"}`
 	for name, one := range map[string]struct {
@@ -121,6 +191,10 @@ func TestPackFindsMistakes(t *testing.T) {
 		t.Fatal(err)
 	}
 	contains(t, strings.Join(warnings, "\n"), "16 KB")
+	// Somebody else may have made the folder.
+	_, err = checkApp(webApp(t, `{"program":"server`+nasty+`"}`, map[string][]byte{}))
+	wantError(t, err, "no program at server"+tamed)
+	wantTame(t, "the error", err.Error())
 }
 
 func TestKeyAndSignature(t *testing.T) {

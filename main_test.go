@@ -2,9 +2,18 @@ package main
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"errors"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,7 +21,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 const siteJSON = `{"id":"main","name":"blog","repo":"me/blog","port":8090,"updates":"ask","singlePageApp":false,"localNetwork":false,
@@ -366,7 +377,7 @@ func TestCloudflareAccess(t *testing.T) {
 	stranger := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { t.Errorf("the key went to %s", r.URL) }))
 	defer stranger.Close()
 	var id string
-	access := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	access := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if id = r.Header.Get("CF-Access-Client-Id"); r.Header.Get("CF-Access-Client-Secret") == "s" {
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, statusJSON)
@@ -375,12 +386,80 @@ func TestCloudflareAccess(t *testing.T) {
 		http.Redirect(w, r, stranger.URL+"/team.cloudflareaccess.com/login", http.StatusFound)
 	}))
 	defer access.Close()
-	env := map[string]string{"LDH_URL": access.URL, "LDH_KEY": "good"}
+	env := map[string]string{"LDH_URL": access.URL, "LDH_KEY": "good", "LDH_CERTIFICATE": showFingerprint(sha256.Sum256(access.Certificate().Raw))}
 	_, err := run(t, "", env, "status")
 	wantError(t, err, "ldh login --access")
 	env["LDH_ACCESS_ID"], env["LDH_ACCESS_SECRET"] = "i", "s"
 	if _, err := run(t, "", env, "status"); err != nil || id != "i" {
 		t.Errorf("%v, ID %q", err, id)
+	}
+}
+
+func TestCloudflareAccessNeedsHTTPS(t *testing.T) {
+	p := newPhone(t)
+	inside, answered := p.Config.Handler, 0
+	p.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answered++
+		for name := range r.Header {
+			if strings.HasPrefix(strings.ToLower(name), "cf-access") {
+				t.Errorf("sent %s without encryption", name)
+			}
+		}
+		inside.ServeHTTP(w, r)
+	})
+	env := map[string]string{"LDH_URL": p.URL, "LDH_KEY": "good", "LDH_ACCESS_ID": "i", "LDH_ACCESS_SECRET": "s"}
+	if _, err := run(t, "", env, "status"); err != nil {
+		t.Fatal(err)
+	}
+	// Also with a login from before.
+	c := newComputer(t)
+	if err := os.MkdirAll(filepath.Dir(c.env["config"]), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.env["config"], []byte(`{"name":"attic","address":"`+p.URL+`","key":"good","accessId":"i","accessSecret":"s"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.ldh("status")
+	c.ldh("login", "attic")
+	if answered != 3 {
+		t.Errorf("%d requests, not 3", answered)
+	}
+
+	for _, args := range [][]string{{"login", "--access", "attic"}, {"login", "--access", "cellar", p.URL}} {
+		wantError(t, neverAsks(t, c.env["config"], nil, args...), "Cloudflare Access only works with an https address")
+	}
+	if answered != 3 {
+		t.Error("sent something anyway")
+	}
+}
+
+// neverAsks fails if the command wants to know a secret.
+func neverAsks(t *testing.T, config string, env map[string]string, args ...string) error {
+	t.Helper()
+	a := &app{in: strings.NewReader(""), out: io.Discard, err: io.Discard, config: config, env: func(name string) string { return env[name] }}
+	a.secret = func(question string) (string, error) {
+		t.Errorf("asked %q", question)
+		return "", nil
+	}
+	return a.run(args)
+}
+
+func TestToken(t *testing.T) {
+	p := newPhone(t)
+	err := neverAsks(t, filepath.Join(t.TempDir(), "login.json"), map[string]string{"LDH_URL": p.URL, "LDH_KEY": "good"}, "token")
+	wantError(t, err, "a tunnel token can only be changed over https")
+	if p.keys != 0 || len(p.requests) != 0 {
+		t.Errorf("sent %q", p.requests)
+	}
+
+	p = newPhoneWith(t, httptest.NewTLSServer)
+	p.answers["PATCH settings"] = []string{"{}"}
+	env := map[string]string{"LDH_URL": p.URL, "LDH_KEY": "good", "LDH_CERTIFICATE": fingerprintOf(p), "secret": "tunnel"}
+	if _, err := run(t, "", env, "token"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{`PATCH settings {"tunnelToken":"tunnel"}`}; !slices.Equal(p.requests, want) {
+		t.Errorf("sent %q", p.requests)
 	}
 }
 
@@ -610,6 +689,163 @@ func TestOwnCertificate(t *testing.T) {
 	contains(t, out, "Pixel")
 }
 
+// authority signs certificates that this computer trusts during the tests. Go allows to set that only once.
+var authority = sync.OnceValues(func() (*x509.Certificate, *ecdsa.PrivateKey) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Test authority"}, NotBefore: time.Now().Add(-time.Hour),
+		NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	raw, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		panic(err)
+	}
+	root, err := x509.ParseCertificate(raw)
+	if err != nil {
+		panic(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(root)
+	x509.SetFallbackRoots(pool)
+	return root, key
+})
+
+// newTrustedPhone has a certificate that this computer trusts, like one from Let's Encrypt.
+func newTrustedPhone(t *testing.T) *phone {
+	t.Setenv("GODEBUG", "x509usefallbackroots=1")
+	root, rootKey := authority()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	raw, err := x509.CreateCertificate(rand.Reader, template, root, key.Public(), rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newPhoneWith(t, func(handler http.Handler) *httptest.Server {
+		s := httptest.NewUnstartedServer(handler)
+		s.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{raw}, PrivateKey: key}}}
+		s.StartTLS()
+		return s
+	})
+}
+
+func fingerprintOf(p *phone) string {
+	return showFingerprint(sha256.Sum256(p.TLS.Certificates[0].Certificate[0]))
+}
+
+func TestStrictPin(t *testing.T) {
+	p := newTrustedPhone(t)
+	leaf, err := x509.ParseCertificate(p.TLS.Certificates[0].Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, _ := authority()
+	state := tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf, root}, VerifiedChains: [][]*x509.Certificate{{leaf, root}}}
+	if err := verify(state, "127.0.0.1"); err != nil {
+		t.Fatal("this computer should trust it:", err)
+	}
+	if err := trusted(state, sha256.Sum256(leaf.Raw)); err != nil {
+		t.Error("refused the right one:", err)
+	}
+	// Neither another one, nor the one that has signed it.
+	for _, pinned := range [][sha256.Size]byte{{1, 2, 3}, sha256.Sum256(root.Raw)} {
+		if err := trusted(state, pinned); !errors.Is(err, errOtherCertificate) {
+			t.Errorf("allowed another one: %v", err)
+		}
+	}
+	if err := trusted(tls.ConnectionState{}, sha256.Sum256(nil)); !errors.Is(err, errOtherCertificate) {
+		t.Errorf("allowed none at all: %v", err)
+	}
+
+	env := map[string]string{"LDH_URL": p.URL, "LDH_KEY": "good"}
+	if _, err := run(t, "", env, "status"); err != nil {
+		t.Fatal("this computer should trust it:", err)
+	}
+	p.keys = 0
+	env["LDH_CERTIFICATE"] = strings.Repeat("AB", 32)
+	_, err = run(t, "", env, "status")
+	wantError(t, err, "that you haven't compared, so nothing was sent")
+	if p.keys != 0 {
+		t.Error("the key went out")
+	}
+	env["LDH_CERTIFICATE"] = fingerprintOf(p)
+	if _, err := run(t, "", env, "status"); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestStrictLogin(t *testing.T) {
+	p := newTrustedPhone(t)
+	fingerprint, other := fingerprintOf(p), strings.Repeat("AB:", 31)+"AB"
+	c := newComputer(t)
+	// It counts even though this computer trusts the certificate.
+	c.fails("isn't a SHA-256 fingerprint", "login", "attic", p.URL, "--certificate", "AB:CD")
+	c.fails("another certificate, with the fingerprint\n"+fingerprint, "login", "attic", p.URL, "--certificate", other)
+	if p.keys != 0 {
+		t.Fatalf("the key went out %d times", p.keys)
+	}
+	c.ldh("login", "attic", p.URL)
+	if strings.Contains(c.file(), `"certificate"`) {
+		t.Error("saved a certificate that nobody asked for:", c.file())
+	}
+	c.ldh("login", "attic", p.URL, "--certificate", fingerprint)
+	contains(t, c.file(), fingerprint)
+	c.ldh("status")
+	c.ldh("login", "attic")
+	contains(t, c.file(), fingerprint)
+
+	// The saved one is another one now.
+	before := strings.Replace(c.file(), fingerprint, other, 1)
+	if err := os.WriteFile(c.env["config"], []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.keys = 0
+	c.fails("that you haven't compared, so nothing was sent", "status")
+	c.fails("not connected, and nothing was sent", "login", "attic", "--yes")
+	if p.keys != 0 || c.file() != before {
+		t.Errorf("the key went out %d times, and the file is\n%s", p.keys, c.file())
+	}
+	if _, err := run(t, "y\n", c.env, "login", "attic"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(c.file(), `"certificate"`) {
+		t.Error("still has the old certificate:", c.file())
+	}
+	c.ldh("status")
+}
+
+// The same with a phone whose new certificate this computer doesn't trust.
+func TestStrictLoginWithOwnCertificate(t *testing.T) {
+	p := newPhoneWith(t, httptest.NewTLSServer)
+	c := newComputer(t)
+	c.ldh("login", "attic", p.URL, "--certificate", fingerprintOf(p))
+	before := strings.Replace(c.file(), fingerprintOf(p), strings.Repeat("AB:", 31)+"AB", 1)
+	if err := os.WriteFile(c.env["config"], []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.fails("not connected, and nothing was sent", "login", "attic", "--yes")
+	if _, err := run(t, "y\n", c.env, "login", "attic"); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, c.file(), fingerprintOf(p))
+}
+
+func TestStrictNeedsHTTPS(t *testing.T) {
+	p := newPhone(t)
+	fingerprint := strings.Repeat("AB", 32)
+	c := newComputer(t)
+	c.fails("only works with an https address", "login", "attic", p.URL, "--certificate", fingerprint)
+	_, err := run(t, "", map[string]string{"LDH_URL": p.URL, "LDH_KEY": "good", "LDH_CERTIFICATE": fingerprint}, "status")
+	wantError(t, err, "only works with an https address")
+	if p.keys != 0 {
+		t.Errorf("the key went out %d times", p.keys)
+	}
+}
+
 func TestAddressWithoutScheme(t *testing.T) {
 	for address, want := range map[string]string{
 		"192.168.1.50:8089": "http://192.168.1.50:8089", "192.168.1.50:8489": "https://192.168.1.50:8489",
@@ -689,4 +925,193 @@ func TestCertificates(t *testing.T) {
 		t.Errorf("sent %q", p.requests)
 	}
 	contains(t, out, "https              true", "https-port         8490", "certificate        *.home.example.com", "allow-unsigned     true", "signed with        nothing")
+}
+
+// nasty clears the screen, starts a new line and turns the text around. As JSON, and what is left of it.
+const (
+	nasty = `\u001b[2J\u009b1m\r\n\u202e\u2066\u200e\u200f\u061c`
+	tamed = "[2J1m "
+)
+
+// wantTame fails if a terminal could take a part of the text for a command.
+func wantTame(t *testing.T, what, text string) {
+	t.Helper()
+	for _, r := range text {
+		if r != '\n' && hidden(r) {
+			t.Errorf("%s has %U in it: %q", what, r, text)
+			return
+		}
+	}
+}
+
+func TestPrintable(t *testing.T) {
+	const all = "a\x00\x1b[31m\t\r\x7f\u0085\u009b\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200e\u200f\u061c\nü ☎"
+	if got := printable(all); got != "a[31m\nü ☎" {
+		t.Errorf("printable: %q", got)
+	}
+	if got := oneLine(all + "\r\nb"); got != "a[31m ü ☎ b" {
+		t.Errorf("oneLine: %q", got)
+	}
+	// A terminal could also read a part of a letter as a command.
+	wantTame(t, "a broken letter", printable("\x9b2J"))
+	for _, r := range "\u200e\u200f\u061c" {
+		if checkName("a"+string(r)) == nil {
+			t.Errorf("%U is fine in a name", r)
+		}
+	}
+}
+
+// TestTamesTheTerminal has something nasty in each text of the phone.
+func TestTamesTheTerminal(t *testing.T) {
+	p := newPhone(t)
+	text := func(name string) string { return `"` + name + nasty + `"` }
+	bad := `{"id":"main","name":` + text("blog") + `,"repo":` + text("me/blog") + `,"port":8090,"updates":` + text("ask") + `,"live":` + text("v2") + `,
+"available":` + text("v3") + `,"versions":[{"id":"v2-b","tag":` + text("v2") + `,"repo":` + text("me/old") + `,"installedAt":2000,"live":true,"warning":` + text("careful") + `},
+{"id":"v1-a","tag":` + text("v1") + `,"repo":"me/blog","installedAt":1000,"live":false}],"addresses":[{"kind":"domain","url":` + text("https://blog.example.com") + `}],
+"activity":"idle","checkedAt":1,"problems":[` + text("refused") + `],"certificate":"c1","gitServer":"s1","branch":` + text("pages") + `,"allowUnsigned":true,
+"program":{"state":` + text("running") + `,"runner":1,"signer":` + text("abcd") + `},"appSettings":{"version":` + text("v3") + `,"waiting":true,"settings":[
+{"name":"LOOK","label":` + text("Colors") + `,"type":"choice","choices":[` + text("light") + `],"value":` + text("dark") + `},
+{"name":` + text("ODD") + `,"label":"","type":"text"},{"name":"KEY","label":` + text("Password") + `,"type":"text","secret":true}]}}`
+	status := `{"app":{"version":` + text("1.0.0") + `,"update":{"available":` + text("v1.1.0") + `,"activity":"idle","problem":null,"checkedAt":1}},
+"phone":{"model":` + text("Pixel") + `,"android":` + text("16") + `},"domain":{"state":` + text("problem") + `,"problem":` + text("Waiting") + `},
+"certificates":[{"id":"c1","name":` + text("home") + `,"names":[` + text("*.example.com") + `],"fingerprint":` + text("AB:CD") + `,"sites":["main"]}],
+"gitServers":[{"id":"s1","name":` + text("Lab") + `,"address":` + text("https://git.example.com") + `,"login":` + text("magic") + `,"publicKey":` + text("ssh-ed25519") + `,"ready":true,"sites":["main"]}],
+"usage":{"parts":[{"kind":"site","site":"main"}]},"sites":[` + bad + `]}`
+	numbers := `{"total":{},"sites":[{"id":"main","name":` + text("blog") + `,"total":{}}],"pages":[{"name":` + text("/a") + `,"count":7}],"missing":[{"name":` + text("/gone") + `,"count":2}],
+"referrers":[{"name":` + text("news") + `,"count":5}],"countries":[{"name":` + text("PH") + `,"count":5}]}`
+	entries := `{"entries":[{"n":7,"time":1000,"request":{"method":` + text("GET") + `,"path":` + text("/a") + `,"status":404,"country":` + text("PH") + `}},
+{"n":6,"time":900,"text":` + text("installed") + `}],"more":false}`
+	for request, answer := range map[string]string{
+		"GET status": status, "GET sites": "[" + bad + "]", "PATCH sites/main/app-settings": bad, "GET stats?range=24h": numbers, "GET sites/main/stats?range=24h": numbers,
+		"GET log?limit=50": entries, "PATCH settings": `{"appUpdates":` + text("off") + `}`, "POST sites/main/versions/v2-b/activate": bad,
+		"POST sites/main/install": bad, "POST app/check": "{}",
+	} {
+		p.answers[request] = []string{answer}
+	}
+
+	// ldh returns what is on the screen: the output, the messages and questions, and the error.
+	var prompts []string
+	ldh := func(args ...string) (string, error) {
+		var out, messages bytes.Buffer
+		prompts = nil
+		a := &app{in: strings.NewReader("n\n"), out: &out, err: &messages, config: filepath.Join(t.TempDir(), "login.json"),
+			env: func(name string) string { return map[string]string{"LDH_URL": p.URL, "LDH_KEY": "good"}[name] }}
+		a.secret = func(prompt string) (string, error) { prompts = append(prompts, prompt); return "hush", nil }
+		err := a.run(args)
+		screen := out.String() + messages.String()
+		if err != nil {
+			screen += err.Error()
+		}
+		return screen, err
+	}
+	for command, want := range map[string][]string{
+		"status": {"Pixel" + tamed, "Android 16" + tamed, "LazyDroidHost 1.0.0" + tamed, "v1.1.0" + tamed, "Your own domain: problem" + tamed, "Waiting" + tamed,
+			"me/blog" + tamed, "https://blog.example.com" + tamed, "blog" + tamed + ": refused" + tamed, "blog" + tamed + ": careful" + tamed, "v3" + tamed + " is ready"},
+		"show main": {"ask" + tamed, "pages" + tamed, "Lab" + tamed, "home" + tamed, "running" + tamed, "abcd" + tamed, "v2" + tamed + " of me/old" + tamed, "v1" + tamed + " of me/blog, installed",
+			"https://blog.example.com" + tamed, "refused" + tamed},
+		"certificates":               {"home" + tamed, "*.example.com" + tamed, "me/blog" + tamed, "AB:CD" + tamed},
+		"git-servers":                {"Lab" + tamed, "https://git.example.com" + tamed, "magic" + tamed, "ssh-ed25519" + tamed},
+		"app-settings main":          {"ODD" + tamed, "dark" + tamed, "Colors" + tamed + " [light" + tamed + "]", "v3" + tamed + " goes live"},
+		"app-settings main look=x":   {"Saved.", "dark" + tamed},
+		"stats":                      {"blog" + tamed, "news" + tamed, "PH" + tamed, "Right now"},
+		"stats main":                 {"me/blog" + tamed + ", the last", "/a" + tamed, "/gone" + tamed},
+		"logs":                       {"404  GET" + tamed + " /a" + tamed, "PH" + tamed, "installed[2J1m\n"},
+		"settings app-updates=off":   {"off" + tamed},
+		"rollback main v2-b":         {"blog" + tamed + " is at v2" + tamed},
+		"remove main":                {"Remove me/blog" + tamed + " from", "[y/N]"},
+		"clear-log main":             {"Delete the log of me/blog" + tamed},
+		"clear-stats main":           {"Delete the statistics of me/blog" + tamed},
+		"rollback main v9":           {"that version of blog" + tamed},
+		"start":                      {"LazyDroidHost 1.0.0" + tamed + " on"},
+		"app-settings main KEY=open": {"KEY is secret"},
+	} {
+		screen, _ := ldh(strings.Fields(command)...)
+		wantTame(t, "ldh "+command, screen)
+		contains(t, screen, want...)
+	}
+
+	// The question for a secret, right before somebody types it.
+	screen, err := ldh("app-settings", "main", "key")
+	if err != nil || !slices.Equal(prompts, []string{"Password" + tamed + ": "}) {
+		t.Errorf("asked %q: %v", prompts, err)
+	}
+	wantTame(t, "after the secret", screen)
+
+	// What an installation says on its way, and what it fails with.
+	busy := strings.Replace(bad, `"activity":"idle"`, `"activity":`+text("downloading"), 1)
+	done := strings.NewReplacer(`"checkedAt":1`, `"checkedAt":2`, `"problems":[`+text("refused")+`]`, `"problems":[]`)
+	p.answers["GET sites/main"] = []string{busy, done.Replace(bad)}
+	screen, err = ldh("install", "main")
+	if err != nil {
+		t.Error(err)
+	}
+	wantTame(t, "ldh install", screen)
+	contains(t, screen, "Downloading"+tamed+"...", "v3"+tamed+" of blog"+tamed+" is ready", "https://blog.example.com"+tamed)
+	p.answers["GET sites/main"] = []string{strings.Replace(done.Replace(bad), `"available":`+text("v3"), `"available":null`, 1)}
+	screen, _ = ldh("install", "main")
+	wantTame(t, "ldh install without a new version", screen)
+	contains(t, screen, "blog"+tamed+" is at v2"+tamed)
+	p.answers["GET sites/main"] = []string{strings.Replace(bad, `"checkedAt":1`, `"checkedAt":2`, 1)}
+	screen, err = ldh("install", "main")
+	wantError(t, err, "refused"+tamed)
+	wantTame(t, "a failed ldh install", screen)
+
+	// An error of the app, and one of its update.
+	wantTame(t, "an error", (&apiError{"no\x1b[2J\n\u202eentry"}).Error())
+	p.answers["GET status"] = []string{status, strings.Replace(status, `"problem":null`, `"problem":`+text("no space"), 1)}
+	_, err = ldh("update")
+	wantError(t, err, "no space"+tamed)
+	wantTame(t, "a failed ldh update", err.Error())
+
+	// An update that works, with the versions before and after.
+	p.answers["POST app/install"] = []string{"{}"}
+	checked := strings.Replace(status, `"checkedAt":1}}`, `"checkedAt":2}}`, 1)
+	p.answers["GET status"] = []string{status, checked, strings.Replace(checked, "1.0.0", "1.1.0", 1)}
+	screen, err = ldh("update")
+	if err != nil {
+		t.Error(err)
+	}
+	wantTame(t, "ldh update", screen)
+	contains(t, screen, "from 1.0.0"+tamed+" to v1.1.0"+tamed, "LazyDroidHost 1.1.0"+tamed+" is running")
+	p.answers["GET status"] = []string{status, strings.Replace(checked, `"available":`+text("v1.1.0"), `"available":null`, 1)}
+	screen, _ = ldh("update")
+	wantTame(t, "ldh update without a new version", screen)
+	contains(t, screen, "1.0.0"+tamed+" is the newest version")
+
+	// The first thing that a phone says.
+	out, err := run(t, "", map[string]string{"secret": "good"}, "login", p.URL)
+	if err != nil {
+		t.Error(err)
+	}
+	wantTame(t, "ldh login", out)
+	contains(t, out, "Connected to Pixel"+tamed+", with LazyDroidHost 1.0.0"+tamed)
+}
+
+func TestTamesTheAnswerThatSaysNo(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"error":"refused`+nasty+`"}`)
+	}))
+	defer s.Close()
+	_, err := run(t, "", map[string]string{"LDH_URL": s.URL, "LDH_KEY": "good"}, "status")
+	wantError(t, err, "refused"+tamed)
+	wantTame(t, "the error", err.Error())
+}
+
+// Programs read this, and need each text as it is.
+func TestJSONStaysAsItIs(t *testing.T) {
+	p := newPhone(t)
+	// Not only escaped, but also as the character itself.
+	odd := strings.Replace(siteJSON, `"problems":[]`, `"problems":["`+nasty+"\u202e"+`"]`, 1)
+	entry := `{"n":1,"time":1,"text":"` + nasty + "\u202e" + `"}`
+	p.answers["GET status"] = []string{strings.Replace(statusJSON, siteJSON, odd, 1)}
+	p.answers["GET sites"], p.answers["GET sites/main"] = []string{"[" + odd + "]"}, []string{odd}
+	p.answers["GET log?limit=50"] = []string{`{"entries":[` + entry + `],"more":false}`}
+	for command, want := range map[string]string{"status": p.answers["GET status"][0], "show main": odd, "logs": entry} {
+		out, err := p.ldh(append(strings.Fields(command), "--json")...)
+		if err != nil || strings.TrimSpace(out) != want {
+			t.Errorf("ldh %s --json: %v\n%q", command, err, out)
+		}
+	}
 }

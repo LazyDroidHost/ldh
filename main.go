@@ -98,11 +98,14 @@ Guide: https://github.com/LazyDroidHost/ldh-cli
 
 // app is one run of the program. Everything outside of it is a field, for the tests.
 type app struct {
-	in     io.Reader
-	out    io.Writer
-	err    io.Writer
+	in  io.Reader
+	out io.Writer
+	err io.Writer
+	// The file with the saved phones. If it's empty, configPath looks for the usual one.
 	config string
-	env    func(string) string
+	// Where programs keep their settings. Without it, os.UserConfigDir says so.
+	configDir func() (string, error)
+	env       func(string) string
 	// secret asks for something that must not show up on the screen.
 	secret func(prompt string) (string, error)
 	pause  time.Duration
@@ -119,10 +122,10 @@ type app struct {
 }
 
 func main() {
-	a := &app{in: os.Stdin, out: os.Stdout, err: os.Stderr, config: configFile(), env: os.Getenv, pause: time.Second}
+	a := &app{in: os.Stdin, out: os.Stdout, err: os.Stderr, env: os.Getenv, pause: time.Second}
 	a.secret = a.askSecret
 	if err := a.run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "ldh:", err)
+		fmt.Fprintln(os.Stderr, "ldh:", printable(err.Error()))
 		os.Exit(1)
 	}
 }
@@ -266,7 +269,7 @@ func (a *app) status([]string) error {
 	if name := a.client.login.Name; name != "" {
 		fmt.Fprintf(a.out, "%s: ", name)
 	}
-	fmt.Fprintf(a.out, "%s\nLazyDroidHost %s\n", strings.Join(phone, ", "), s.App.Version)
+	fmt.Fprintf(a.out, "%s\nLazyDroidHost %s\n", oneLine(strings.Join(phone, ", ")), oneLine(s.App.Version))
 	if u := s.Usage; u != nil {
 		fmt.Fprintf(a.out, "Needs %s of the processor, %s of memory, %s of storage\n", percent(&u.CPUPercent), size(&u.MemoryBytes), size(&u.DiskBytes))
 	}
@@ -274,11 +277,11 @@ func (a *app) status([]string) error {
 		fmt.Fprintln(a.out, "The websites are asleep, and nobody can open them: ldh start")
 	}
 	if s.App.Update.Available != nil {
-		fmt.Fprintf(a.out, "%s of the app is ready: ldh update\n", *s.App.Update.Available)
+		fmt.Fprintf(a.out, "%s of the app is ready: ldh update\n", oneLine(*s.App.Update.Available))
 	}
-	fmt.Fprintf(a.out, "Your own domain: %s\n", s.Domain.State)
+	fmt.Fprintf(a.out, "Your own domain: %s\n", oneLine(s.Domain.State))
 	if s.Domain.Problem != nil {
-		fmt.Fprintf(a.out, "  %s\n", *s.Domain.Problem)
+		fmt.Fprintf(a.out, "  %s\n", oneLine(*s.Domain.Problem))
 	}
 	fmt.Fprintln(a.out)
 	if len(s.Sites) == 0 {
@@ -301,7 +304,7 @@ func (a *app) status([]string) error {
 		if counted {
 			fmt.Fprintf(table, "%s\t", count(site.Last24h.Visitors))
 		}
-		fmt.Fprintln(table, address)
+		fmt.Fprintln(table, oneLine(address))
 	}
 	if err := table.Flush(); err != nil {
 		return err
@@ -337,7 +340,7 @@ func (a *app) awake(on bool) error {
 }
 
 func (a *app) tooOld(s status) error {
-	return fmt.Errorf("LazyDroidHost %s on %s can't do this yet. It needs a newer version: ldh update", s.App.Version, a.client.name())
+	return fmt.Errorf("LazyDroidHost %s on %s can't do this yet. It needs a newer version: ldh update", oneLine(s.App.Version), a.client.name())
 }
 
 // certificates shows those on the phone. Only there can anybody add one, so that its key doesn't travel.
@@ -371,7 +374,7 @@ func (a *app) certificates([]string) error {
 		if c.Admin {
 			users = append(users, "the admin page")
 		}
-		fmt.Fprintf(table, "%s\n  valid for\t%s\n", c.Name, orNothing(c.Names))
+		fmt.Fprintf(table, "%s\n  valid for\t%s\n", oneLine(c.Name), orNothing(c.Names))
 		if c.ExpiresAt != nil {
 			fmt.Fprintf(table, "  expires\t%s\n", time.UnixMilli(*c.ExpiresAt).Format("2006-01-02"))
 		}
@@ -416,27 +419,28 @@ func (a *app) gitServers([]string) error {
 		if !server.Ready {
 			login += ", but it isn't on the phone. Enter it there again"
 		}
-		fmt.Fprintf(table, "%s\n  address\t%s\n  login\t%s\n  used by\t%s\n", server.Name, server.Address, login, orNothing(users))
+		fmt.Fprintf(table, "%s\n  address\t%s\n  login\t%s\n  used by\t%s\n", oneLine(server.Name), oneLine(server.Address), oneLine(login), orNothing(users))
 		if server.PublicKey != nil {
-			fmt.Fprintf(table, "  public key\t%s\n", *server.PublicKey)
+			fmt.Fprintf(table, "  public key\t%s\n", oneLine(*server.PublicKey))
 		}
 	}
 	return table.Flush()
 }
 
+// orNothing is a list for people to read, and safe to print.
 func orNothing(list []string) string {
 	if len(list) == 0 {
 		return "nothing"
 	}
-	return strings.Join(list, ", ")
+	return oneLine(strings.Join(list, ", "))
 }
 
 func (a *app) troubles(site site) {
 	if site.Available != nil {
-		fmt.Fprintf(a.out, "%s: %s is ready: ldh install %s\n", site.Name, *site.Available, site.label())
+		fmt.Fprintf(a.out, "%s: %s is ready: ldh install %s\n", oneLine(site.Name), oneLine(*site.Available), site.label())
 	}
 	for _, problem := range site.Problems {
-		fmt.Fprintf(a.out, "%s: %s\n", site.Name, problem)
+		fmt.Fprintf(a.out, "%s: %s\n", oneLine(site.Name), oneLine(problem))
 	}
 	a.warn(site)
 }
@@ -444,7 +448,7 @@ func (a *app) troubles(site site) {
 // warn says what in the live version can't be used. It's no failure: the website works.
 func (a *app) warn(site site) {
 	if warning := site.warning(); warning != "" {
-		fmt.Fprintf(a.out, "%s: %s\n", site.Name, warning)
+		fmt.Fprintf(a.out, "%s: %s\n", oneLine(site.Name), warning)
 	}
 }
 
@@ -478,10 +482,10 @@ func (a *app) print(site site) error {
 				name = server.Name
 			}
 		}
-		fmt.Fprintf(table, "branch\t%s\ngit-server\t%s\n", or(site.Branch, "-"), name)
+		fmt.Fprintf(table, "branch\t%s\ngit-server\t%s\n", or(site.Branch, "-"), oneLine(name))
 	}
 	fmt.Fprintf(table, "id\t%s\nport\t%d\nupdates\t%s\nsingle-page-app\t%t\nlocal-network\t%t\ntemporary-address\t%t\n",
-		site.ID, site.Port, site.Updates, site.SinglePageApp, site.LocalNetwork, site.TemporaryAddress)
+		oneLine(site.ID), site.Port, oneLine(site.Updates), site.SinglePageApp, site.LocalNetwork, site.TemporaryAddress)
 	if site.HTTPS != nil {
 		fmt.Fprintf(table, "https\t%t\n", *site.HTTPS)
 	}
@@ -495,13 +499,13 @@ func (a *app) print(site site) error {
 				name = c.Name
 			}
 		}
-		fmt.Fprintf(table, "certificate\t%s\n", name)
+		fmt.Fprintf(table, "certificate\t%s\n", oneLine(name))
 	}
 	if site.AllowUnsigned != nil {
 		fmt.Fprintf(table, "allow-unsigned\t%t\n", *site.AllowUnsigned)
 	}
 	for _, address := range site.Addresses {
-		fmt.Fprintf(table, "address\t%s\n", address.URL)
+		fmt.Fprintf(table, "address\t%s\n", oneLine(address.URL))
 	}
 	if p := site.Program; p != nil {
 		state := p.State
@@ -511,9 +515,9 @@ func (a *app) print(site site) error {
 		if p.Trial {
 			state += ", on trial"
 		}
-		fmt.Fprintf(table, "program\t%s\n", state)
+		fmt.Fprintf(table, "program\t%s\n", oneLine(state))
 		if p.Signer != nil {
-			fmt.Fprintf(table, "signed with\t%s\n", *p.Signer)
+			fmt.Fprintf(table, "signed with\t%s\n", oneLine(*p.Signer))
 		} else if site.AllowUnsigned != nil {
 			fmt.Fprintln(table, "signed with\tnothing. Nobody knows who made it")
 		}
@@ -570,7 +574,9 @@ func (a *app) finish(id string, before *int64) error {
 		}
 		if now.Activity != "idle" && now.Activity != last {
 			last = now.Activity
-			fmt.Fprintf(a.err, "%s%s...\n", strings.ToUpper(last[:1]), last[1:])
+			if last != "" {
+				fmt.Fprintln(a.err, oneLine(strings.ToUpper(last[:1])+last[1:])+"...")
+			}
 		}
 		if now.Activity != "idle" || now.CheckedAt == nil || (before != nil && *now.CheckedAt == *before) {
 			continue
@@ -582,17 +588,17 @@ func (a *app) finish(id string, before *int64) error {
 		} else {
 			switch {
 			case now.Available != nil:
-				fmt.Fprintf(a.out, "%s of %s is ready: ldh install %s\n", *now.Available, now.Name, now.label())
+				fmt.Fprintf(a.out, "%s of %s is ready: ldh install %s\n", oneLine(*now.Available), oneLine(now.Name), now.label())
 			case len(now.Problems) == 0:
-				fmt.Fprintf(a.out, "%s is at %s.\n", now.Name, or(now.Live, "the welcome page"))
+				fmt.Fprintf(a.out, "%s is at %s.\n", oneLine(now.Name), or(now.Live, "the welcome page"))
 				a.warn(now)
 			}
 			for _, address := range now.Addresses {
-				fmt.Fprintln(a.out, address.URL)
+				fmt.Fprintln(a.out, oneLine(address.URL))
 			}
 		}
 		if len(now.Problems) > 0 {
-			return errors.New(strings.Join(now.Problems, " "))
+			return errors.New(oneLine(strings.Join(now.Problems, " ")))
 		}
 		return nil
 	}
@@ -617,7 +623,7 @@ func (a *app) rollback(words []string) error {
 		}
 	}
 	if target == nil {
-		return fmt.Errorf("the phone doesn't have that version of %s. See ldh show %s", site.Name, site.label())
+		return fmt.Errorf("the phone doesn't have that version of %s. See ldh show %s", oneLine(site.Name), site.label())
 	}
 	if _, err := a.client.call("POST", "sites/"+site.ID+"/versions/"+url.PathEscape(target.ID)+"/activate", nil, nil); err != nil {
 		return err
@@ -631,7 +637,7 @@ func (a *app) rollback(words []string) error {
 				if a.json {
 					return a.print(site)
 				}
-				fmt.Fprintf(a.out, "%s is at %s.\n", site.Name, site.title(*target))
+				fmt.Fprintf(a.out, "%s is at %s.\n", oneLine(site.Name), site.title(*target))
 				a.warn(site)
 				return nil
 			}
@@ -691,7 +697,7 @@ func (a *app) settings(words []string) error {
 	}
 	table := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(table, "start-with-phone\t%t\napp-updates\t%s\nown-domain\t%t\nstatistics\t%t\ntunnel token\t%s\n",
-		s.StartWithPhone, s.AppUpdates, s.OwnDomain, s.Statistics, map[bool]string{true: "saved", false: "none"}[s.HasTunnelToken])
+		s.StartWithPhone, oneLine(s.AppUpdates), s.OwnDomain, s.Statistics, map[bool]string{true: "saved", false: "none"}[s.HasTunnelToken])
 	if s.AppLogDays != nil && s.SiteLogDays != nil {
 		fmt.Fprintf(table, "app-log-days\t%d\nwebsite-log-days\t%d\n", *s.AppLogDays, *s.SiteLogDays)
 	}
@@ -699,6 +705,10 @@ func (a *app) settings(words []string) error {
 }
 
 func (a *app) token([]string) error {
+	// Before the question, so that nobody enters it for nothing.
+	if a.client.address.Scheme != "https" {
+		return errors.New("a tunnel token can only be changed over https")
+	}
 	token, err := a.secret("Token or install command from Cloudflare: ")
 	if err != nil {
 		return err
@@ -763,16 +773,16 @@ func (a *app) update([]string) error {
 	}
 	u := now.App.Update
 	if u.Problem != nil {
-		return errors.New(*u.Problem)
+		return errors.New(oneLine(*u.Problem))
 	}
 	if u.Available == nil {
-		fmt.Fprintf(a.out, "LazyDroidHost %s is the newest version.\n", now.App.Version)
+		fmt.Fprintf(a.out, "LazyDroidHost %s is the newest version.\n", oneLine(now.App.Version))
 		return nil
 	}
 	if _, err := a.client.call("POST", "app/install", nil, nil); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.err, "Updating %s from %s to %s. The websites are offline for a few seconds.\n", a.client.name(), now.App.Version, *u.Available)
+	fmt.Fprintf(a.err, "Updating %s from %s to %s. The websites are offline for a few seconds.\n", a.client.name(), oneLine(now.App.Version), oneLine(*u.Available))
 	for end := time.Now().Add(10 * time.Minute); time.Now().Before(end); time.Sleep(a.pause) {
 		var after status
 		if _, err := a.client.call("GET", "status", nil, &after); err != nil {
@@ -783,11 +793,11 @@ func (a *app) update([]string) error {
 			continue // While the app restarts, nobody answers.
 		}
 		if after.App.Version != now.App.Version {
-			fmt.Fprintf(a.out, "LazyDroidHost %s is running.\n", after.App.Version)
+			fmt.Fprintf(a.out, "LazyDroidHost %s is running.\n", oneLine(after.App.Version))
 			return nil
 		}
 		if after.App.Update.Problem != nil {
-			return errors.New(*after.App.Update.Problem)
+			return errors.New(oneLine(*after.App.Update.Problem))
 		}
 	}
 	return errors.New("the phone didn't come back with the new version. Look at its screen")
@@ -822,7 +832,7 @@ func (a *app) confirm(question string) error {
 	if a.yes {
 		return nil
 	}
-	yes, answered := a.agree(question)
+	yes, answered := a.agree(oneLine(question))
 	switch {
 	case yes:
 		return nil
@@ -867,11 +877,12 @@ func (a *app) askSecret(prompt string) (string, error) {
 	return line, nil
 }
 
+// or is a text for people to read, and safe to print.
 func or(text *string, otherwise string) string {
 	if text == nil {
 		return otherwise
 	}
-	return *text
+	return oneLine(*text)
 }
 
 // What people type, and what the API calls it.

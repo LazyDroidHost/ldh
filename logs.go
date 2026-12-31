@@ -35,9 +35,9 @@ func (e logEntry) String() string {
 		}
 		return line + strings.ReplaceAll(printable(e.Text), "\n", "\n    ")
 	}
-	parts := []string{fmt.Sprint(r.Status), printable(r.Method + " " + r.Path), size(&r.Bytes), millis(&r.Ms)}
+	parts := []string{fmt.Sprint(r.Status), oneLine(r.Method + " " + r.Path), size(&r.Bytes), millis(&r.Ms)}
 	if r.Country != nil {
-		parts = append(parts, printable(*r.Country))
+		parts = append(parts, oneLine(*r.Country))
 	}
 	if r.Bot {
 		parts = append(parts, "bot")
@@ -48,11 +48,16 @@ func (e logEntry) String() string {
 // printable leaves out what a terminal could take for a command.
 func printable(text string) string {
 	return strings.Map(func(r rune) rune {
-		if r != '\n' && (r < ' ' || (r >= 0x7f && r < 0xa0)) {
+		if r != '\n' && hidden(r) {
 			return -1
 		}
 		return r
 	}, text)
+}
+
+// oneLine is printable for a text that has to stay in its line, such as a cell of a table or a question.
+func oneLine(text string) string {
+	return strings.ReplaceAll(printable(text), "\n", " ")
 }
 
 func (a *app) logs(words []string) error {

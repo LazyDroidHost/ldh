@@ -66,7 +66,7 @@ func (a *app) stats(words []string) error {
 	table := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(table, "WEBSITE\tVISITORS\tPAGE VIEWS\tREQUESTS\tDATA\tERRORS\tTYPICAL\tSLOW")
 	row := func(name string, n numbers) {
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name, count(n.Visitors), count(n.Views), count(n.Requests), size(&n.Bytes),
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", oneLine(name), count(n.Visitors), count(n.Views), count(n.Requests), size(&n.Bytes),
 			count(n.Errors), millis(n.MedianMs), millis(n.SlowMs))
 	}
 	for _, one := range s.Sites {
@@ -98,7 +98,7 @@ func (a *app) stats(words []string) error {
 		fmt.Fprintf(a.out, "\n%s\n", list.title)
 		table := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
 		for _, entry := range list.entries[:min(len(list.entries), 10)] {
-			fmt.Fprintf(table, "%s\t%s\n", entry.Name, count(entry.Count))
+			fmt.Fprintf(table, "%s\t%s\n", oneLine(entry.Name), count(entry.Count))
 		}
 		if err := table.Flush(); err != nil {
 			return err
@@ -131,7 +131,7 @@ func (a *app) needs() error {
 				}
 			}
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", name, percent(part.CPUPercent), size(part.MemoryBytes), size(part.DiskBytes))
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", oneLine(name), percent(part.CPUPercent), size(part.MemoryBytes), size(part.DiskBytes))
 	}
 	u := now.Usage
 	fmt.Fprintf(table, "all\t%s\t%s\t%s\n", percent(&u.CPUPercent), size(&u.MemoryBytes), size(&u.DiskBytes))

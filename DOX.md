@@ -225,15 +225,20 @@ When the owning doc lies inside a nested root, make the update there — but say
 - `ldh` is the command line client for the API of the LazyDroidHost app, in `LazyDroidHost/lazy-droid-host`. The app owns the API and describes it in its `docs/API.md`.
 - One file to download, nothing else to install. Only Go's standard library, and `golang.org/x/term` to hide what is typed.
 - The key and the Access secret never show up on the screen, in program arguments, or in error messages. The login file is only for its owner.
+- If the computer has no folder for settings, a command that needs it stops with an error. Never use the current folder (`./ldh/`) instead: anyone could have put files there. Look for the folder only when a command needs it, so that `LDH_URL` with `LDH_KEY`, `LDH_SIGNING_KEY` and `--key` work without one.
+- Text from a phone or from a web app's files can't be trusted. Before it goes to the terminal, also in questions and errors, `printable` or `oneLine` (`logs.go`) takes out control characters, so no ANSI codes (they move the cursor or change colors), and the BiDi characters that turn the direction of text around. Only `--json` stays exactly as the phone sent it.
 - `login.json` has the phone in use where the only phone used to be, and the others in a list. Older files have to keep working, without a new login.
 - A command never goes to another phone than the user expects: a question before removing or replacing something names the phone, an empty `--phone` is a mistake, and after `logout` the user chooses if several phones are left.
 - `LDH_URL` and `LDH_KEY` come before the saved phones.
-- A certificate that the computer doesn't trust needs a person who compares the fingerprint, or `--certificate`. `--yes` is no answer to that, and nothing is sent before. Later, only that certificate works, or one that the computer trusts.
+- A certificate that the computer doesn't trust needs a person who compares the fingerprint, or `--certificate`. `--yes` is no answer to that, and nothing is sent before. Later, only that certificate works: a different one is refused, even if the computer trusts it. Logging in again asks before it takes a new one.
+- `--certificate` is always checked, also if the computer trusts the certificate, and that certificate is then the only one that works. A fingerprint with an `http://` address is an error.
 - A phone's name can be nearly anything, but never look like an address or an option, or hide characters. The companion app has the same rule.
 - The key never follows a redirect: Cloudflare Access redirects to another server.
 - `login` asks once without the key whether Cloudflare Access is in front, and only then asks for a service token. The key never goes to Access without one.
+- The service token for Access and the tunnel token only go over HTTPS. With an `http://` address, `login --access` and `ldh token` stop before they ask for anything, and requests leave out the headers for Access.
 - Older and newer apps have to work with it. A command that an older app doesn't know says so. Read only the fields you need, and leave the checks of values to the phone.
 - `new-key`, `pack` and `sign` need no phone and no login: they also run in GitHub Actions. A signing key never shows up on the screen, and an existing one is never overwritten.
+- `pack` refuses files and folders that look like a secret, such as `.env`, `.ssh` or `*.pem`, and names the path. The lists are in `webapp.go`. Examples such as `.env.example` are fine. The permissions of the zip follow the user's own settings (umask): never set them with `Chmod`.
 - `app-settings` doesn't take a secret as an argument, because it would stay in the history of the terminal. It asks instead.
 - What `pack` accepts, a phone has to accept too. The phone reads JSON more strictly than Go does: capital letters, null and empty text matter. The rules are in the app's `docs/WEB-APPS.md`, and the phone's side is in its `program` package. `testdata/web-app-examples.json` is the same file in both repositories, with a test on each side: change both.
 - Scripts use it. Don't rename commands, options, variables or the files of a release. Errors go to stderr, with exit code 1.
@@ -243,10 +248,13 @@ When the owning doc lies inside a nested root, make the update there — but say
 - Commands wait until the phone is done, and say what came of it. The `warning` of a version is no failure: exit code 0.
 - The commands are listed in three places: `usage` in `main.go`, `run` in `main.go`, and `README.md`.
 - The versions of `ldh` and of the app are independent of each other.
+- Workflows name each action by its full commit SHA, with the version in a comment. Their Go version is the `toolchain` line in `go.mod`. The `go` line is only the oldest Go that can build `ldh`.
+- If `govulncheck` finds a problem in Go itself, raise the `toolchain` line to a version with the fix.
 
 ### Verification
 
 - `test -z "$(gofmt -l .)" && go vet ./... && go test ./...`
+- `go run golang.org/x/vuln/cmd/govulncheck@latest ./...` looks for known security problems. CI runs it too.
 - New commands are also tried against the app on an emulator, never on the owner's phone.
 
 ## Feature Map
@@ -260,7 +268,7 @@ When the owning doc lies inside a nested root, make the update there — but say
 - **HTTPS** — compares and remembers a phone's own certificate, and lists those on the phone. Start: `client.go` (`trust`). Files: `phones.go`, `main.go`, `main_test.go`.
 - **Git servers** — shows those on the phone, and takes a website from one. Logins are only entered in the app. Start: `main.go` (`gitServers`). Files: `client.go`, `main_test.go`.
 - **Connection** — the file with the saved phones, requests, and the answers of the API. Start: `client.go`. Files: `main_test.go`.
-- **Checks and releases** — tests for each pull request, and the programs with checksums for each tag. Start: `.github/workflows/release.yml`. Files: `.github/workflows/ci.yml`, `scripts/build.sh`.
+- **Checks and releases** — tests and a search for known security problems for each pull request. For each tag, the programs with checksums, and a signed proof from GitHub of where they were built (attestation). Start: `.github/workflows/release.yml`. Files: `.github/workflows/ci.yml`, `scripts/build.sh`, `go.mod`.
 
 ## Child DOX Index
 

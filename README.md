@@ -15,6 +15,18 @@ update websites, go back to an older version, and see statistics and logs. `ldh`
 | Linux | `ldh-linux-amd64`, or `ldh-linux-arm64` for a Raspberry Pi and the like |
 | Windows | `ldh-windows-amd64.exe` |
 
+**Check the download first.** Also download `SHA256SUMS.txt` from the same page, into the same folder. It has a checksum for
+each file: a long line of letters and numbers that changes if anything in the file does. In that folder, run:
+
+| Computer | Command |
+| --- | --- |
+| Mac | `shasum -a 256 --ignore-missing -c SHA256SUMS.txt` |
+| Linux | `sha256sum --ignore-missing -c SHA256SUMS.txt` |
+| Windows, in PowerShell | `Get-FileHash ldh-windows-amd64.exe` |
+
+On macOS and Linux, it has to say `OK` after the name of your file. On Windows, compare the line yourself with the one in
+`SHA256SUMS.txt`. Capital or small letters make no difference. If it doesn't match, delete the file and download it again.
+
 On macOS and Linux, allow it to run, and put it where your shell finds it:
 
 ```sh
@@ -22,7 +34,7 @@ chmod +x ldh-macos-arm64
 sudo mv ldh-macos-arm64 /usr/local/bin/ldh
 ```
 
-If macOS says that it can't check the program, run `xattr -d com.apple.quarantine /usr/local/bin/ldh` once.
+If macOS says that it can't check the program, and the checksum was right, run `xattr -d com.apple.quarantine /usr/local/bin/ldh` once.
 
 **To update,** replace the file. Your login stays. `ldh version` says which one you have.
 

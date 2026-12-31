@@ -57,12 +57,32 @@ type phones struct {
 	Others []login `json:"others,omitempty"`
 }
 
-func configFile() string {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		dir = "."
+// configPath is the file with the saved phones. Only commands that need it ask for it, so that the others also work on a
+// computer without such a folder. There is no other place instead: in the current folder, the keys could end up in a
+// repository, and somebody else's file there could be taken for the user's own.
+func (a *app) configPath() (string, error) {
+	if a.config != "" {
+		return a.config, nil
 	}
-	return filepath.Join(dir, "ldh", "login.json")
+	find := a.configDir
+	if find == nil {
+		find = os.UserConfigDir
+	}
+	dir, err := find()
+	if err != nil {
+		return "", fmt.Errorf("can't find the folder for settings: %w", err)
+	}
+	return filepath.Join(dir, "ldh", "login.json"), nil
+}
+
+// savedPhones also returns the file that they are in.
+func (a *app) savedPhones() (phones, string, error) {
+	file, err := a.configPath()
+	if err != nil {
+		return phones{}, "", err
+	}
+	saved, err := readPhones(file)
+	return saved, file, err
 }
 
 func readPhones(file string) (phones, error) {
@@ -181,13 +201,16 @@ func newClient(l login) (*client, error) {
 	c := &client{login: l, address: address}
 	config := &tls.Config{MinVersion: tls.VersionTLS12}
 	if l.Certificate != "" {
+		if address.Scheme != "https" {
+			return nil, errNeedsHTTPS
+		}
 		pinned, err := readFingerprint(l.Certificate)
 		if err != nil {
 			return nil, err
 		}
 		// Go would refuse the phone's own certificate. So Go checks nothing here, and trusted does it instead.
 		config.InsecureSkipVerify = true
-		config.VerifyConnection = func(state tls.ConnectionState) error { return trusted(state, address.Hostname(), pinned) }
+		config.VerifyConnection = func(state tls.ConnectionState) error { return trusted(state, pinned) }
 	}
 	c.http = c.with(config)
 	return c, nil
@@ -204,17 +227,17 @@ func (c *client) with(config *tls.Config) *http.Client {
 	}
 }
 
-var errOtherCertificate = errors.New("other certificate")
+var (
+	errOtherCertificate = errors.New("other certificate")
+	errNeedsHTTPS       = errors.New("a certificate fingerprint only works with an https address")
+)
 
-// trusted allows the certificate that the user has compared, and those that every program on this computer trusts.
-func trusted(state tls.ConnectionState, host string, pinned [sha256.Size]byte) error {
-	if len(state.PeerCertificates) == 0 {
+// trusted allows only the certificate that the user has compared, and no other, even if this computer trusts that one.
+func trusted(state tls.ConnectionState, pinned [sha256.Size]byte) error {
+	if len(state.PeerCertificates) == 0 || sha256.Sum256(state.PeerCertificates[0].Raw) != pinned {
 		return errOtherCertificate
 	}
-	if sha256.Sum256(state.PeerCertificates[0].Raw) == pinned || verify(state, host) == nil {
-		return nil
-	}
-	return errOtherCertificate
+	return nil
 }
 
 // verify does what Go does if nobody interferes.
@@ -227,29 +250,26 @@ func verify(state tls.ConnectionState, host string) error {
 	return err
 }
 
-// strange is the fingerprint of the phone's certificate if this computer doesn't trust it, or else empty.
+// peerCertificate is the fingerprint of the phone's certificate, and whether this computer trusts it anyway.
 // It ends the connection before anything is sent.
-func (c *client) strange() (string, error) {
-	if c.address.Scheme != "https" {
-		return "", nil
-	}
+func (c *client) peerCertificate() (fingerprint string, known bool, err error) {
 	errSeen := errors.New("seen")
-	found, seen := "", false
 	probe := c.with(&tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true, VerifyConnection: func(state tls.ConnectionState) error {
-		seen = true
-		if len(state.PeerCertificates) > 0 && verify(state, c.address.Hostname()) != nil {
-			found = showFingerprint(sha256.Sum256(state.PeerCertificates[0].Raw))
+		if len(state.PeerCertificates) == 0 {
+			return errOtherCertificate
 		}
+		fingerprint = showFingerprint(sha256.Sum256(state.PeerCertificates[0].Raw))
+		known = verify(state, c.address.Hostname()) == nil
 		return errSeen
 	}})
 	response, err := probe.Head(c.address.String())
 	if response != nil {
 		response.Body.Close()
 	}
-	if !seen {
-		return "", noAnswer(err)
+	if !errors.Is(err, errSeen) {
+		return "", false, noAnswer(err)
 	}
-	return found, nil
+	return fingerprint, known, nil
 }
 
 // noAnswer says more than Go does where the reason is known.
@@ -307,34 +327,49 @@ func (a *app) trust(l login) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	found, err := c.strange()
-	if err != nil || found == "" {
-		return "", err
-	}
-	for _, known := range []string{a.certificate, l.Certificate} {
-		if known == "" {
-			continue
+	if c.address.Scheme != "https" {
+		if a.certificate != "" {
+			return "", errNeedsHTTPS
 		}
-		wanted, err := readFingerprint(known)
-		if err != nil {
+		return "", nil
+	}
+	// Given with the command, or else from last time. A mistake in it shows up before there is a connection.
+	expected := a.certificate
+	if expected == "" {
+		expected = l.Certificate
+	}
+	var wanted [sha256.Size]byte
+	if expected != "" {
+		if wanted, err = readFingerprint(expected); err != nil {
 			return "", err
 		}
-		if showFingerprint(wanted) == found {
-			return found, nil
-		}
-		if known == a.certificate {
-			return "", fmt.Errorf("the phone shows another certificate, with the fingerprint\n%s", found)
-		}
 	}
-	if l.Certificate != "" {
+	found, known, err := c.peerCertificate()
+	switch {
+	case err != nil:
+		return "", err
+	case expected != "" && showFingerprint(wanted) == found:
+		return found, nil
+	case a.certificate != "":
+		return "", fmt.Errorf("the phone shows another certificate, with the fingerprint\n%s", found)
+	case expected == "" && known:
+		return "", nil
+	}
+	if expected != "" {
 		fmt.Fprintln(a.err, "This isn't the certificate from last time. That's fine if somebody made a new one on the phone.")
 	}
-	fmt.Fprintf(a.err, "The phone has a certificate of its own. Compare its fingerprint with the one in the app, under\nConnect > Admin page > HTTPS:\n\n%s\n\n", found)
+	question, save := "Are they the same?", found
+	if known {
+		fmt.Fprintf(a.err, "This computer trusts the new one, which has the fingerprint\n\n%s\n\n", found)
+		question, save = "Use the new certificate from now on?", ""
+	} else {
+		fmt.Fprintf(a.err, "The phone has a certificate of its own. Compare its fingerprint with the one in the app, under\nConnect > Admin page > HTTPS:\n\n%s\n\n", found)
+	}
 	// Even --yes isn't an answer to this: somebody has to look.
-	if same, _ := a.agree("Are they the same?"); !same {
+	if yes, _ := a.agree(question); !yes {
 		return "", errors.New("not connected, and nothing was sent. In a script, give the fingerprint with --certificate")
 	}
-	return found, nil
+	return save, nil
 }
 
 func showFingerprint(sum [sha256.Size]byte) string {
@@ -364,7 +399,8 @@ func (c *client) name() string {
 // apiError is an answer from the phone that says no.
 type apiError struct{ message string }
 
-func (e *apiError) Error() string { return e.message }
+// Error may quote what somebody else wrote, for example in a release.
+func (e *apiError) Error() string { return oneLine(e.message) }
 
 // call sends a request, and reads the answer into result unless that is nil.
 func (c *client) call(method, path string, body, result any) ([]byte, error) {
@@ -382,7 +418,9 @@ func (c *client) call(method, path string, body, result any) ([]byte, error) {
 	}
 	request.Header.Set("Authorization", "Bearer "+c.login.Key)
 	request.Header.Set("User-Agent", "ldh/"+version)
-	if c.login.AccessID != "" {
+	// Without encryption, everybody on the way could read the service token.
+	withAccess := c.address.Scheme == "https" && c.login.AccessID != ""
+	if withAccess {
 		request.Header.Set("CF-Access-Client-Id", c.login.AccessID)
 		request.Header.Set("CF-Access-Client-Secret", c.login.AccessSecret)
 	}
@@ -412,7 +450,7 @@ func (c *client) call(method, path string, body, result any) ([]byte, error) {
 		if json.Unmarshal(answer, &said) == nil && said.Error != "" {
 			return nil, &apiError{said.Error}
 		}
-	case behindAccess(response) && c.login.AccessID != "":
+	case behindAccess(response) && withAccess:
 		return nil, &apiError{"Cloudflare Access doesn't accept the service token. It may have expired, or the application has no policy with the action Service Auth that includes it. For a new one: ldh login --access " + quoted(c.login.name())}
 	case behindAccess(response):
 		return nil, &apiError{"Cloudflare Access is in front of the phone. Log in with a service token: ldh login --access " + quoted(c.login.name())}
@@ -520,11 +558,13 @@ type siteVersion struct {
 	Warning *string
 }
 
+// These three are only for people to read, so they are safe to print.
+
 // warning is that of the live version, or empty.
 func (s site) warning() string {
 	for _, v := range s.Versions {
 		if v.Live && v.Warning != nil {
-			return *v.Warning
+			return oneLine(*v.Warning)
 		}
 	}
 	return ""
@@ -533,15 +573,15 @@ func (s site) warning() string {
 // title is the tag, with the repository if that isn't the website's current one.
 func (s site) title(v siteVersion) string {
 	if s.Repo != nil && *s.Repo != v.Repo {
-		return v.Tag + " of " + v.Repo
+		return oneLine(v.Tag + " of " + v.Repo)
 	}
-	return v.Tag
+	return oneLine(v.Tag)
 }
 
 // label is the shortest text that surely means this website.
 func (s site) label() string {
 	if s.Repo != nil {
-		return *s.Repo
+		return oneLine(*s.Repo)
 	}
 	return fmt.Sprint(s.Port)
 }
