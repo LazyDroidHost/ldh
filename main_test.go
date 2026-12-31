@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -371,6 +372,128 @@ func TestUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	contains(t, out, "1.0.0 is the newest version.")
+}
+
+// runnersJSON is a status with Runners. The app itself is up to date.
+func runnersJSON(outdated string, alone bool, updating string) string {
+	s := strings.Replace(statusJSON, `"available":"v1.1.0"`, `"available":null`, 1)
+	s = strings.Replace(s, `"checkedAt":1}},`, `"checkedAt":2}},`, 1)
+	return strings.TrimSuffix(s, "}") + `,"runners":[{"number":1,"version":3,"sites":["main"]},{"number":2,"version":2,"sites":[]}],
+	"runnerUpdates":{"newest":3,"outdated":` + outdated + `,"alone":` + strconv.FormatBool(alone) + `,"updating":` + updating + `,"problem":null}}`
+}
+
+func TestRunners(t *testing.T) {
+	p := newPhone(t)
+	_, err := p.ldh("runners")
+	wantError(t, err, "needs a newer version")
+	p.answers["GET status"] = []string{runnersJSON("[2]", true, "null")}
+	out, err := p.ldh("runners")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "1       3              blog", "2       2, 3 is ready  nothing", "ldh update")
+	if out, err = p.ldh("status"); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "Runner 2 needs an update: ldh update")
+	if out, err = p.ldh("runners", "--json"); err != nil || !strings.HasPrefix(out, `[{"number":1`) {
+		t.Fatal(out, err)
+	}
+	if got := needUpdate([]int{1, 2, 4}); got != "Runners 1, 2 and 4 need an update" {
+		t.Error(got)
+	}
+}
+
+func TestUpdatesRunnersToo(t *testing.T) {
+	p := newPhone(t)
+	p.answers["POST app/check"] = []string{"{}"}
+	p.answers["POST runners/update"] = []string{"{}"}
+	old := runnersJSON("[1,2]", true, "null")
+	p.answers["GET status"] = []string{statusJSON, old, old, runnersJSON("[1,2]", true, "1"), runnersJSON("[2]", true, "2"), runnersJSON("[]", true, "null")}
+	out, err := p.ldh("update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "1.0.0 is the newest version.", "All Runners are up to date.")
+	if !slices.Contains(p.requests, "POST runners/update") {
+		t.Errorf("sent %q", p.requests)
+	}
+
+	// Android wants somebody at the phone, although it said that it wouldn't.
+	p.answers["GET status"] = []string{statusJSON, old}
+	_, err = p.ldh("update")
+	wantError(t, err, "Runners 1 and 2 need an update still")
+
+	// They don't need GitHub.
+	offline := strings.Replace(old, `"problem":null,"checkedAt":2`, `"problem":"Can't reach GitHub.","checkedAt":2`, 1)
+	p.answers["GET status"] = []string{statusJSON, offline, runnersJSON("[]", true, "null")}
+	out, err = p.ldh("update")
+	wantError(t, err, "Can't reach GitHub.")
+	contains(t, out, "All Runners are up to date.")
+
+	p.requests = nil
+	p.answers["GET status"] = []string{statusJSON, runnersJSON("[2]", false, "null")}
+	if out, err = p.ldh("update"); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "Runner 2 needs an update too. Somebody has to tap Update on the phone")
+	if slices.Contains(p.requests, "POST runners/update") {
+		t.Errorf("sent %q", p.requests)
+	}
+}
+
+func TestNames(t *testing.T) {
+	p := newPhone(t)
+	named := strings.Replace(siteJSON, `"name":"blog"`, `"name":"My blog","displayName":"My blog","movedTo":"me/new"`, 1)
+	p.answers["PATCH sites/main"] = []string{named}
+	out, err := p.ldh("set", "blog", "name=on")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "name               My blog", "My blog: its repository is now called me/new: ldh set main repo=me/new")
+	p.answers["GET sites"] = []string{"[" + named + "]"}
+	if _, err := p.ldh("set", "my blog", "name="); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`PATCH sites/main {"displayName":"on"}`, `PATCH sites/main {"displayName":""}`}
+	if !slices.Equal(p.requests, want) {
+		t.Errorf("sent %q", p.requests)
+	}
+}
+
+func TestAsksForTheData(t *testing.T) {
+	const program = `"activity":"idle","program":{"state":"running","runner":1,"signer":null,"trial":false}`
+	plain := strings.Replace(siteJSON, `"name":"blog"`, `"name":"blog","displayName":null,"movedTo":"me/new"`, 1)
+	web := strings.Replace(plain, `"activity":"idle"`, program, 1)
+	older := strings.Replace(siteJSON, `"activity":"idle"`, program, 1)
+	for _, one := range []struct{ site, input, words, want string }{
+		{web, "y\n", "repo=me/other", `{"keepData":true,"repo":"me/other"}`},
+		{web, "n\n", "repo=me/other", `{"keepData":false,"repo":"me/other"}`},
+		// Nobody there, as in a script. --yes is no answer to this.
+		{web, "", "repo=me/other", `{"repo":"me/other"}`},
+		{web, "y\n", "repo=me/other --yes", `{"repo":"me/other"}`},
+		{web, "", "repo=me/other keep-data=on", `{"keepData":true,"repo":"me/other"}`},
+		// GitHub itself says that it's the same one.
+		{web, "n\n", "repo=me/new", `{"keepData":true,"repo":"me/new"}`},
+		{web, "y\n", "repo=Me/Blog", `{"repo":"Me/Blog"}`},
+		{web, "y\n", "port=8095", `{"port":8095}`},
+		{strings.Replace(web, `"movedTo"`, `"earlierRepos":["me/old"],"movedTo"`, 1), "n\n", "repo=me/Old", `{"repo":"me/Old"}`},
+		// A website without a program has no data, and an older phone doesn't know this.
+		{plain, "y\n", "repo=me/other", `{"repo":"me/other"}`},
+		{older, "y\n", "repo=me/other", `{"repo":"me/other"}`},
+	} {
+		p := newPhone(t)
+		p.answers["GET sites"] = []string{"[" + one.site + "]"}
+		p.answers["PATCH sites/main"] = []string{one.site}
+		p.answers["GET sites/main"] = []string{strings.Replace(one.site, `"checkedAt":1`, `"checkedAt":2`, 1)}
+		args := append([]string{"set", "main"}, strings.Fields(one.words)...)
+		if _, err := run(t, one.input, map[string]string{"LDH_URL": p.URL, "LDH_KEY": "good"}, args...); err != nil {
+			t.Fatal(one, err)
+		}
+		if want := []string{"PATCH sites/main " + one.want}; !slices.Equal(p.requests, want) {
+			t.Errorf("%s with %q sent %q", one.words, one.input, p.requests)
+		}
+	}
 }
 
 func TestCloudflareAccess(t *testing.T) {

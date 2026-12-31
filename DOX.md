@@ -245,6 +245,7 @@ When the owning doc lies inside a nested root, make the update there — but say
 
 ### Work Guidance
 
+- Never tell the phone to keep the data of a web app (`keepData`) without a yes from the user, except for the new name that GitHub itself gives (`movedTo`). `--yes` is no answer to that.
 - Commands wait until the phone is done, and say what came of it. The `warning` of a version is no failure: exit code 0.
 - The commands are listed in three places: `usage` in `main.go`, `run` in `main.go`, and `README.md`.
 - The versions of `ldh` and of the app are independent of each other.
@@ -266,6 +267,8 @@ When the owning doc lies inside a nested root, make the update there — but say
 - **Settings of web apps** — shows and changes what a web app wants to know. Start: `appsettings.go`. Files: `webapp_test.go`.
 - **Several phones** — login, logout, names, and which phone is in use. Start: `phones.go`. Files: `client.go`, `phones_test.go`.
 - **HTTPS** — compares and remembers a phone's own certificate, and lists those on the phone. Start: `client.go` (`trust`). Files: `phones.go`, `main.go`, `main_test.go`.
+- **Runners** — shows the small apps in which web apps run, and updates them after the app itself. Start: `main.go` (`updateRunners`). Files: `client.go`, `main_test.go`.
+- **Another repository for a web app** — asks whether it's still the same one, before it gets the data of the one before. Start: `main.go` (`askForData`). Files: `client.go`, `main_test.go`.
 - **Git servers** — shows those on the phone, and takes a website from one. Logins are only entered in the app. Start: `main.go` (`gitServers`). Files: `client.go`, `main_test.go`.
 - **Connection** — the file with the saved phones, requests, and the answers of the API. Start: `client.go`. Files: `main_test.go`.
 - **Checks and releases** — tests and a search for known security problems for each pull request. For each tag, the programs with checksums, and a signed proof from GitHub of where they were built (attestation). Start: `.github/workflows/release.yml`. Files: `.github/workflows/ci.yml`, `scripts/build.sh`, `go.mod`.

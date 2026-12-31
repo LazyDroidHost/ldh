@@ -494,6 +494,23 @@ type status struct {
 	Certificates []certificate
 	// Missing in versions up to rc 3.
 	GitServers []gitServer
+	// The small apps in which web apps run.
+	Runners []struct {
+		Number  int
+		Version int64
+		Sites   []string
+	}
+	// Missing in versions up to 1.2.
+	RunnerUpdates *runnerUpdates
+}
+
+// runnerUpdates says which Runners are older than those in the app, and whether they can be updated from here.
+type runnerUpdates struct {
+	Newest   int64
+	Outdated []int
+	Alone    bool
+	Updating *int
+	Problem  *string
 }
 
 // gitServer is where websites can come from, next to GitHub's releases. Several of them can share it.
@@ -541,12 +558,20 @@ type site struct {
 	Program *struct {
 		State  string
 		Runner *int
-		Signer *string
+		// Missing in versions up to 1.2.
+		RunnerVersion *int64
+		Signer        *string
 		// From beta 18 on.
 		Trial bool
 	}
 	// Only if the web app wants to know something, and only from beta 18 on.
 	AppSettings *appSettings
+	// What the user calls it, or null. Missing in versions up to 1.2, which know nothing about the data of web apps either.
+	DisplayName json.RawMessage
+	// The new name of the repository on GitHub.
+	MovedTo *string
+	// Those that were here before, in small letters, and still have data of their own.
+	EarlierRepos []string
 }
 
 type siteVersion struct {
@@ -556,6 +581,13 @@ type siteVersion struct {
 	Bytes         *int64
 	// What in it can't be used, although it works. Only from 1.1.0 on.
 	Warning *string
+}
+
+// ownName is what the user calls the website, or empty.
+func (s site) ownName() string {
+	var name string
+	_ = json.Unmarshal(s.DisplayName, &name)
+	return name
 }
 
 // These three are only for people to read, so they are safe to print.

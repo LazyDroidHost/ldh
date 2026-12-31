@@ -43,8 +43,9 @@ const usage = `ldh manages a phone that runs LazyDroidHost.
   ldh set <site> name=value...     Change repo, port, updates, single-page-app, local-network,
                                    temporary-address, position, its place in the list, runner, which
                                    one a new web app shares with others, https, https-port,
-                                   certificate, allow-unsigned, branch, or git-server, with none
-                                   for GitHub's releases
+                                   certificate, allow-unsigned, branch, git-server, with none for
+                                   GitHub's releases, or name, what you call it. With another repo,
+                                   keep-data=on says that it's still the same web app
   ldh app-settings <site> [NAME=value | NAME ...]
                                    What a web app wants to know. For a secret, give only its
                                    name, and ldh asks for it. NAME= goes back to the default
@@ -62,7 +63,8 @@ const usage = `ldh manages a phone that runs LazyDroidHost.
   ldh token                        Enter a new token for the tunnel of your own domain
   ldh backup [file]                Save the websites and settings
   ldh restore <file>               Replace the websites and settings with a backup
-  ldh update                       Update the app on the phone
+  ldh runners                      The small apps in which web apps run, and their versions
+  ldh update                       Update the app on the phone, and its Runners
   ldh version                      The version of this program
 
 For those who make web apps with a program:
@@ -205,6 +207,7 @@ func (a *app) run(args []string) error {
 		"clear-log":    {0, 1, a.clearLog},
 		"certificates": {0, 0, a.certificates},
 		"git-servers":  {0, 0, a.gitServers},
+		"runners":      {0, 0, a.runners},
 		"token":        {0, 0, a.token},
 		"backup":       {0, 1, a.backup},
 		"restore":      {1, 1, a.restore},
@@ -279,6 +282,9 @@ func (a *app) status([]string) error {
 	if s.App.Update.Available != nil {
 		fmt.Fprintf(a.out, "%s of the app is ready: ldh update\n", oneLine(*s.App.Update.Available))
 	}
+	if u := s.RunnerUpdates; u != nil && len(u.Outdated) > 0 {
+		fmt.Fprintf(a.out, "%s: ldh update\n", needUpdate(u.Outdated))
+	}
 	fmt.Fprintf(a.out, "Your own domain: %s\n", oneLine(s.Domain.State))
 	if s.Domain.Problem != nil {
 		fmt.Fprintf(a.out, "  %s\n", oneLine(*s.Domain.Problem))
@@ -300,7 +306,11 @@ func (a *app) status([]string) error {
 		if len(site.Addresses) > 0 {
 			address = site.Addresses[0].URL
 		}
-		fmt.Fprintf(table, "%s\t%s\t%d\t", site.label(), or(site.Live, "welcome page"), site.Port)
+		name := oneLine(site.ownName())
+		if name == "" {
+			name = site.label()
+		}
+		fmt.Fprintf(table, "%s\t%s\t%d\t", name, or(site.Live, "welcome page"), site.Port)
 		if counted {
 			fmt.Fprintf(table, "%s\t", count(site.Last24h.Visitors))
 		}
@@ -439,6 +449,10 @@ func (a *app) troubles(site site) {
 	if site.Available != nil {
 		fmt.Fprintf(a.out, "%s: %s is ready: ldh install %s\n", oneLine(site.Name), oneLine(*site.Available), site.label())
 	}
+	if site.MovedTo != nil {
+		new := oneLine(*site.MovedTo)
+		fmt.Fprintf(a.out, "%s: its repository is now called %s: ldh set %s repo=%s\n", oneLine(site.Name), new, oneLine(site.ID), new)
+	}
 	for _, problem := range site.Problems {
 		fmt.Fprintf(a.out, "%s: %s\n", oneLine(site.Name), oneLine(problem))
 	}
@@ -474,7 +488,7 @@ func (a *app) print(site site) error {
 		}
 	}
 	table := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
-	fmt.Fprintf(table, "repo\t%s\n", or(site.Repo, "-"))
+	fmt.Fprintf(table, "name\t%s\nrepo\t%s\n", oneLine(site.Name), or(site.Repo, "-"))
 	if site.GitServer != nil {
 		name := "gone. Choose one of ldh git-servers"
 		for _, server := range s.GitServers {
@@ -511,6 +525,9 @@ func (a *app) print(site site) error {
 		state := p.State
 		if p.Runner != nil && state != "needs-runner" {
 			state += fmt.Sprintf(", in Runner %d", *p.Runner)
+			if p.RunnerVersion != nil {
+				state += fmt.Sprintf(" version %d", *p.RunnerVersion)
+			}
 		}
 		if p.Trial {
 			state += ", on trial"
@@ -656,6 +673,7 @@ func (a *app) set(words []string) error {
 	if err != nil {
 		return err
 	}
+	a.askForData(site, fields)
 	before := site.CheckedAt
 	if _, err := a.client.call("PATCH", "sites/"+site.ID, fields, &site); err != nil {
 		return err
@@ -664,6 +682,34 @@ func (a *app) set(words []string) error {
 		return a.finish(site.ID, before)
 	}
 	return a.print(site)
+}
+
+// askForData adds what becomes of the data of a web app, if it gets another repository and nobody has said so yet. Without an answer,
+// the phone takes it for another web app: nobody else may get to see the data by accident.
+func (a *app) askForData(site site, fields map[string]any) {
+	repo, _ := fields["repo"].(string)
+	if _, said := fields["keepData"]; said || repo == "" || site.Repo == nil || site.DisplayName == nil || strings.EqualFold(repo, *site.Repo) {
+		return
+	}
+	if site.MovedTo != nil && strings.EqualFold(repo, *site.MovedTo) {
+		fields["keepData"] = true
+		return
+	}
+	if site.Program == nil {
+		return
+	}
+	if slices.Contains(site.EarlierRepos, strings.ToLower(repo)) {
+		fmt.Fprintf(a.err, "%s was here before, and goes on with its own data from then. To give it the data of %s instead, add keep-data=on.\n", oneLine(repo), site.label())
+		return
+	}
+	if !a.yes {
+		question := fmt.Sprintf("Is %s still the same web app, only with a new name or place? Then it keeps its data and settings, also the secret ones.", repo)
+		if yes, answered := a.agree(oneLine(question)); answered {
+			fields["keepData"] = yes
+			return
+		}
+	}
+	fmt.Fprintf(a.err, "%s doesn't get the data of %s. If it's still the same web app, add keep-data=on.\n", oneLine(repo), site.label())
 }
 
 func (a *app) remove(words []string) error {
@@ -773,11 +819,15 @@ func (a *app) update([]string) error {
 	}
 	u := now.App.Update
 	if u.Problem != nil {
+		// The Runners are on the phone already, so they don't need GitHub.
+		if err := a.updateRunners(now); err != nil {
+			return err
+		}
 		return errors.New(oneLine(*u.Problem))
 	}
 	if u.Available == nil {
 		fmt.Fprintf(a.out, "LazyDroidHost %s is the newest version.\n", oneLine(now.App.Version))
-		return nil
+		return a.updateRunners(now)
 	}
 	if _, err := a.client.call("POST", "app/install", nil, nil); err != nil {
 		return err
@@ -794,13 +844,105 @@ func (a *app) update([]string) error {
 		}
 		if after.App.Version != now.App.Version {
 			fmt.Fprintf(a.out, "LazyDroidHost %s is running.\n", oneLine(after.App.Version))
-			return nil
+			return a.updateRunners(after)
 		}
 		if after.App.Update.Problem != nil {
 			return errors.New(oneLine(*after.App.Update.Problem))
 		}
 	}
 	return errors.New("the phone didn't come back with the new version. Look at its screen")
+}
+
+// needUpdate names those Runners, and says that they need an update.
+func needUpdate(numbers []int) string {
+	if len(numbers) == 1 {
+		return fmt.Sprintf("Runner %d needs an update", numbers[0])
+	}
+	var list []string
+	for _, number := range numbers {
+		list = append(list, strconv.Itoa(number))
+	}
+	last := len(list) - 1
+	return fmt.Sprintf("Runners %s and %s need an update", strings.Join(list[:last], ", "), list[last])
+}
+
+// updateRunners brings the small apps up to date that belong to the app on the phone. An older app does that alone, or not at all.
+func (a *app) updateRunners(s status) error {
+	u := s.RunnerUpdates
+	if u == nil || len(u.Outdated) == 0 {
+		return nil
+	}
+	if !u.Alone {
+		fmt.Fprintf(a.out, "%s too. Somebody has to tap Update on the phone, at the top of Websites.\n", needUpdate(u.Outdated))
+		return nil
+	}
+	fmt.Fprintf(a.err, "%s too. Each web app is offline for a few seconds.\n", needUpdate(u.Outdated))
+	_, refused := a.client.call("POST", "runners/update", nil, nil)
+	// It may take a moment until the first one starts.
+	for idle := 0; idle < 5; {
+		time.Sleep(a.pause)
+		var now status
+		if _, err := a.client.call("GET", "status", nil, &now); err != nil {
+			return err
+		}
+		if u = now.RunnerUpdates; u == nil || len(u.Outdated) == 0 {
+			fmt.Fprintln(a.out, "All Runners are up to date.")
+			return nil
+		}
+		// The phone may have started by itself, right after its own update.
+		if u.Updating != nil {
+			idle = 0
+		} else if idle++; refused != nil {
+			return refused
+		}
+	}
+	if u.Problem != nil {
+		return errors.New(oneLine(*u.Problem))
+	}
+	return fmt.Errorf("%s still. Tap Update on the phone, at the top of Websites", needUpdate(u.Outdated))
+}
+
+// runners shows the small apps in which web apps run.
+func (a *app) runners([]string) error {
+	var s status
+	answer, err := a.client.call("GET", "status", nil, &s)
+	if err != nil {
+		return err
+	}
+	if s.Runners == nil {
+		return a.tooOld(s)
+	}
+	if a.json {
+		return a.rawPart(answer, "runners")
+	}
+	if len(s.Runners) == 0 {
+		fmt.Fprintln(a.out, "No Runners yet. The first web app with a program needs one, and the app then asks for it.")
+		return nil
+	}
+	names := map[string]string{}
+	for _, site := range s.Sites {
+		names[site.ID] = site.Name
+	}
+	table := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(table, "RUNNER\tVERSION\tWEB APPS")
+	for _, runner := range s.Runners {
+		var in []string
+		for _, id := range runner.Sites {
+			in = append(in, names[id])
+		}
+		state := ""
+		if u := s.RunnerUpdates; u != nil && runner.Version < u.Newest {
+			state = fmt.Sprintf(", %d is ready", u.Newest)
+		}
+		fmt.Fprintf(table, "%d\t%d%s\t%s\n", runner.Number, runner.Version, state, orNothing(in))
+	}
+	if err := table.Flush(); err != nil {
+		return err
+	}
+	if u := s.RunnerUpdates; u != nil && len(u.Outdated) > 0 {
+		fmt.Fprintln(a.out, "To update them: ldh update")
+	}
+	return nil
 }
 
 // find looks a website up by what people call it.
@@ -890,7 +1032,7 @@ var siteNames = map[string]string{
 	"repo": "repo", "port": "port", "updates": "updates", "single-page-app": "singlePageApp",
 	"local-network": "localNetwork", "temporary-address": "temporaryAddress", "position": "position", "runner": "runner",
 	"https": "https", "https-port": "httpsPort", "certificate": "certificate", "allow-unsigned": "allowUnsigned",
-	"git-server": "gitServer", "branch": "branch",
+	"git-server": "gitServer", "branch": "branch", "name": "displayName", "keep-data": "keepData",
 }
 var settingNames = map[string]string{"start-with-phone": "startWithPhone", "app-updates": "appUpdates", "own-domain": "ownDomain", "statistics": "statistics",
 	"app-log-days": "appLogDays", "website-log-days": "siteLogDays"}
@@ -908,7 +1050,7 @@ func fieldsOf(words []string, names map[string]string) (map[string]any, error) {
 		switch {
 		case field == "gitServer" && value == "none":
 			fields[field] = nil
-		case field == "repo" || field == "certificate" || field == "gitServer" || field == "branch":
+		case field == "repo" || field == "certificate" || field == "gitServer" || field == "branch" || field == "displayName":
 			fields[field] = value
 		case (field == "port" || field == "httpsPort" || field == "position" || field == "runner" || strings.HasSuffix(field, "Days")) && err == nil:
 			fields[field] = number
