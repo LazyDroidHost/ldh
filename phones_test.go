@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -285,6 +286,96 @@ func TestDamagedFile(t *testing.T) {
 		wantError(t, err, "can't be read")
 		if strings.Contains(err.Error(), "secret-key") {
 			t.Errorf("the key is in %q", err)
+		}
+	}
+}
+
+// lost is a computer that doesn't say where settings belong, in an empty folder.
+func lost(t *testing.T, env map[string]string, args ...string) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	a := &app{in: strings.NewReader(""), out: &out, err: &out, env: func(name string) string { return env[name] },
+		configDir: func() (string, error) { return "", errors.New("$HOME is not defined") }}
+	a.secret = func(string) (string, error) { return "good", nil }
+	err := a.run(args)
+	return out.String(), err
+}
+
+func TestNoFolderForSettings(t *testing.T) {
+	p := named(t, "Fold")
+	t.Chdir(t.TempDir())
+	nothingHere := func() {
+		t.Helper()
+		if _, err := os.Stat("ldh"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("there is an ldh in the current folder: %v", err)
+		}
+	}
+	if err := os.WriteFile("ldh-app.zip", []byte("package"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// These don't need the folder.
+	out, err := lost(t, map[string]string{"LDH_URL": p.URL, "LDH_KEY": "good"}, "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "Fold, Android 16")
+	if _, err := lost(t, nil, "new-key", "--key", "my.pem"); err != nil {
+		t.Fatal(err)
+	}
+	key, err := os.ReadFile("my.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lost(t, map[string]string{"LDH_SIGNING_KEY": string(key)}, "sign", "ldh-app.zip", "me/app", "v1"); err != nil {
+		t.Error(err)
+	}
+	if _, err := lost(t, nil, "sign", "ldh-app.zip", "me/app", "v1", "--key", "my.pem"); err != nil {
+		t.Error(err)
+	}
+	if _, err := lost(t, nil, "version"); err != nil {
+		t.Error(err)
+	}
+	nothingHere()
+
+	needIt := [][]string{{"status"}, {"phones"}, {"login", p.URL}, {"use", "attic"}, {"rename", "attic", "cellar"}, {"logout"}, {"new-key"},
+		{"sign", "ldh-app.zip", "me/app", "v1"}}
+	for _, args := range needIt {
+		_, err := lost(t, nil, args...)
+		wantError(t, err, "can't find the folder for settings: $HOME is not defined")
+		nothingHere()
+	}
+
+	// Files of somebody else in the current folder don't count.
+	if err := os.Mkdir("ldh", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	planted := []byte(`{"name":"attic","address":"` + p.URL + `","key":"good"}`)
+	if err := errors.Join(os.WriteFile("ldh/login.json", planted, 0o600), os.WriteFile("ldh/signing-key.pem", key, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range needIt {
+		_, err := lost(t, nil, args...)
+		wantError(t, err, "can't find the folder for settings")
+	}
+	if text, _ := os.ReadFile("ldh/login.json"); !bytes.Equal(text, planted) {
+		t.Error("the file of somebody else has changed")
+	}
+}
+
+func TestFolderForSettings(t *testing.T) {
+	p, dir := named(t, "Fold"), t.TempDir()
+	for _, args := range [][]string{{"login", p.URL}, {"status"}, {"new-key"}} {
+		a := &app{in: strings.NewReader(""), out: &bytes.Buffer{}, err: &bytes.Buffer{}, env: func(string) string { return "" },
+			configDir: func() (string, error) { return dir, nil }}
+		a.secret = func(string) (string, error) { return "good", nil }
+		if err := a.run(args); err != nil {
+			t.Fatal(args, err)
+		}
+	}
+	for _, name := range []string{"login.json", "signing-key.pem"} {
+		if _, err := os.Stat(filepath.Join(dir, "ldh", name)); err != nil {
+			t.Error(err)
 		}
 	}
 }

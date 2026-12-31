@@ -39,7 +39,7 @@ func checkName(name string) error {
 
 // hidden is whether a character could change what the terminal shows, for example turn the text around.
 func hidden(r rune) bool {
-	return unicode.IsControl(r) || (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069)
+	return unicode.IsControl(r) || (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) || r == 0x200E || r == 0x200F || r == 0x061C
 }
 
 // quoted is a name the way it has to be typed.
@@ -61,7 +61,7 @@ func (a *app) connect() (*client, error) {
 		}
 		return newClient(login{Address: address, Key: a.env("LDH_KEY"), AccessID: a.env("LDH_ACCESS_ID"), AccessSecret: a.env("LDH_ACCESS_SECRET"), Certificate: a.env("LDH_CERTIFICATE")})
 	}
-	saved, err := readPhones(a.config)
+	saved, _, err := a.savedPhones()
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +85,7 @@ func (a *app) warnURL() {
 const accessGuide = "https://github.com/LazyDroidHost/lazy-droid-host/blob/main/docs/ADMIN.md#protect-it-with-cloudflare-access"
 
 func (a *app) login(words []string) error {
-	saved, err := readPhones(a.config)
+	saved, file, err := a.savedPhones()
 	if err != nil {
 		return err
 	}
@@ -102,6 +102,9 @@ func (a *app) login(words []string) error {
 	c, err := newClient(l)
 	if err != nil {
 		return err
+	}
+	if a.access && c.address.Scheme != "https" {
+		return errors.New("Cloudflare Access only works with an https address")
 	}
 	l.Address = c.address.String()
 	for _, known := range saved.all() {
@@ -158,10 +161,10 @@ func (a *app) login(words []string) error {
 	// Until now, this phone may have been saved without a name.
 	saved.forget(func(old login) bool { return old.Name == "" && old.Address == l.Address })
 	saved.use(l)
-	if err := saved.write(a.config); err != nil {
+	if err := saved.write(file); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.out, "Connected to %s, with LazyDroidHost %s. The key is saved in %s\n", s.Phone.Model, s.App.Version, a.config)
+	fmt.Fprintf(a.out, "Connected to %s, with LazyDroidHost %s. The key is saved in %s\n", oneLine(s.Phone.Model), oneLine(s.App.Version), file)
 	if len(saved.Others) > 0 {
 		fmt.Fprintf(a.out, "Commands are now for %s. For another phone: ldh use <phone>\n", l.name())
 	}
@@ -170,7 +173,7 @@ func (a *app) login(words []string) error {
 }
 
 func (a *app) phones([]string) error {
-	saved, err := readPhones(a.config)
+	saved, _, err := a.savedPhones()
 	if err != nil {
 		return err
 	}
@@ -207,7 +210,7 @@ func (a *app) phones([]string) error {
 }
 
 func (a *app) use(words []string) error {
-	saved, err := readPhones(a.config)
+	saved, file, err := a.savedPhones()
 	if err != nil {
 		return err
 	}
@@ -216,7 +219,7 @@ func (a *app) use(words []string) error {
 		return err
 	}
 	saved.use(l)
-	if err := saved.write(a.config); err != nil {
+	if err := saved.write(file); err != nil {
 		return err
 	}
 	fmt.Fprintf(a.out, "Commands are now for %s, at %s\n", l.name(), l.Address)
@@ -225,7 +228,7 @@ func (a *app) use(words []string) error {
 }
 
 func (a *app) rename(words []string) error {
-	saved, err := readPhones(a.config)
+	saved, file, err := a.savedPhones()
 	if err != nil {
 		return err
 	}
@@ -249,7 +252,7 @@ func (a *app) rename(words []string) error {
 			saved.Others[i].Name = name
 		}
 	}
-	if err := saved.write(a.config); err != nil {
+	if err := saved.write(file); err != nil {
 		return err
 	}
 	fmt.Fprintf(a.out, "%s is now called %s.\n", before, name)
@@ -264,7 +267,7 @@ func (a *app) logout(words []string) error {
 		}
 		name = words[0]
 	}
-	saved, err := readPhones(a.config)
+	saved, file, err := a.savedPhones()
 	if err != nil {
 		return err
 	}
@@ -286,7 +289,7 @@ func (a *app) logout(words []string) error {
 	if inUse && len(saved.Others) == 1 {
 		saved.login, saved.Others = saved.Others[0], nil
 	}
-	if err := saved.write(a.config); err != nil {
+	if err := saved.write(file); err != nil {
 		return err
 	}
 	fmt.Fprintf(a.out, "%s is forgotten. The key still works elsewhere. To end that, create a new key in the app.\n", l.name())

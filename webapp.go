@@ -116,16 +116,13 @@ func (a *app) pack(words []string) error {
 		fmt.Fprintln(a.err, "Note:", warning)
 	}
 	// Beside the target, so half a package never looks like a whole one.
-	temp, err := os.CreateTemp(filepath.Dir(target), ".ldh-app-*")
+	temp, err := createPackage(filepath.Dir(target))
 	if err != nil {
 		return err
 	}
 	defer os.Remove(temp.Name())
 	count, err := writeZip(temp, folder, target)
 	if err = errors.Join(err, temp.Close()); err != nil {
-		return err
-	}
-	if err := os.Chmod(temp.Name(), 0o644); err != nil {
 		return err
 	}
 	if err := os.Rename(temp.Name(), target); err != nil {
@@ -138,6 +135,20 @@ func (a *app) pack(words []string) error {
 	bytes := info.Size()
 	fmt.Fprintf(a.out, "%s has %d files, %s.\n", target, count, size(&bytes))
 	return nil
+}
+
+// createPackage makes an empty file with a new name. Unlike with os.CreateTemp, the user's umask says who can read it.
+func createPackage(folder string) (*os.File, error) {
+	for tries := 1; ; tries++ {
+		random := make([]byte, 8)
+		if _, err := rand.Read(random); err != nil {
+			return nil, err
+		}
+		file, err := os.OpenFile(filepath.Join(folder, ".ldh-app-"+hex.EncodeToString(random)), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+		if !errors.Is(err, os.ErrExist) || tries == 100 {
+			return file, err
+		}
+	}
 }
 
 // checkApp finds what the phone would refuse, before there is a release.
@@ -191,10 +202,10 @@ func checkApp(folder string) (warnings []string, err error) {
 		}
 		more, kind, err := checkProgram(path)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+			return nil, fmt.Errorf("%s: %w", oneLine(path), err)
 		}
 		if strings.Contains(m.Program, "{abi}") && kind != machine {
-			return nil, fmt.Errorf("%s is for another kind of processor than its folder says", path)
+			return nil, fmt.Errorf("%s is for another kind of processor than its folder says", oneLine(path))
 		}
 		if !strings.Contains(m.Program, "{abi}") && found > 0 {
 			continue
@@ -206,7 +217,7 @@ func checkApp(folder string) (warnings []string, err error) {
 		}
 	}
 	if found == 0 {
-		return nil, fmt.Errorf("there is no program at %s", strings.ReplaceAll(m.Program, "{abi}", "arm64-v8a"))
+		return nil, fmt.Errorf("there is no program at %s", oneLine(strings.ReplaceAll(m.Program, "{abi}", "arm64-v8a")))
 	}
 	return warnings, nil
 }
@@ -300,6 +311,24 @@ func checkProgram(path string) (warnings []string, kind elf.Machine, err error) 
 	return warnings, file.Machine, nil
 }
 
+var (
+	secretFolders = []string{".ssh", ".gnupg", ".aws"}
+	secretFiles   = []string{".env", "login.json", ".npmrc", ".netrc", ".pypirc", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "signing-key.pem"}
+	secretEndings = []string{".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"}
+	// These only show what belongs in an .env file.
+	harmlessFiles = []string{".env.example", ".env.sample", ".env.template"}
+)
+
+// looksSecret goes by the name only. Everybody can download a release, so it's better to stop once too often.
+func looksSecret(entry fs.DirEntry) bool {
+	name := strings.ToLower(entry.Name())
+	if entry.IsDir() {
+		return slices.Contains(secretFolders, name)
+	}
+	return !slices.Contains(harmlessFiles, name) &&
+		(slices.Contains(secretFiles, name) || strings.HasPrefix(name, ".env.") || slices.Contains(secretEndings, filepath.Ext(name)))
+}
+
 func writeZip(out io.Writer, folder, target string) (count int, err error) {
 	z := zip.NewWriter(out)
 	z.RegisterCompressor(zip.Deflate, func(w io.Writer) (io.WriteCloser, error) { return flate.NewWriter(w, flate.BestCompression) })
@@ -314,10 +343,13 @@ func writeZip(out io.Writer, folder, target string) (count int, err error) {
 			}
 			return nil
 		}
-		if entry.IsDir() {
+		if full, _ := filepath.Abs(path); !entry.IsDir() && (full == skip || full == skip+".sig" || strings.HasPrefix(entry.Name(), ".ldh-app-")) {
 			return nil
 		}
-		if full, _ := filepath.Abs(path); full == skip || full == skip+".sig" || strings.HasPrefix(entry.Name(), ".ldh-app-") {
+		if looksSecret(entry) {
+			return fmt.Errorf("%s looks like a secret or key, so ldh won't pack it into a release", oneLine(path))
+		}
+		if entry.IsDir() {
 			return nil
 		}
 		if !entry.Type().IsRegular() {
@@ -348,15 +380,22 @@ func writeZip(out io.Writer, folder, target string) (count int, err error) {
 
 // Signing
 
-func (a *app) keyFile() string {
+func (a *app) keyFile() (string, error) {
 	if a.key != "" {
-		return a.key
+		return a.key, nil
 	}
-	return filepath.Join(filepath.Dir(a.config), "signing-key.pem")
+	config, err := a.configPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(config), "signing-key.pem"), nil
 }
 
 func (a *app) newKey([]string) error {
-	path := a.keyFile()
+	path, err := a.keyFile()
+	if err != nil {
+		return err
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return err
@@ -390,7 +429,10 @@ func (a *app) newKey([]string) error {
 func (a *app) readKey() (*ecdsa.PrivateKey, error) {
 	text, from := a.env("LDH_SIGNING_KEY"), "LDH_SIGNING_KEY"
 	if text == "" || a.key != "" {
-		from = a.keyFile()
+		var err error
+		if from, err = a.keyFile(); err != nil {
+			return nil, err
+		}
 		read, err := os.ReadFile(from)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("there is no key in %s. Create one: ldh new-key", from)

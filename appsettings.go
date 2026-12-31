@@ -45,11 +45,11 @@ func (a *app) appSettings(words []string) error {
 			changes[one.Name] = nil
 		case given && one.Secret:
 			// It would stay in the history of the terminal, and everybody on this computer could see it.
-			return fmt.Errorf("%s is secret. Leave out the value, and ldh asks for it: ldh app-settings %s %s", one.Name, words[0], one.Name)
+			return fmt.Errorf("%s is secret. Leave out the value, and ldh asks for it: ldh app-settings %s %s", oneLine(one.Name), words[0], oneLine(one.Name))
 		case given:
 			changes[one.Name] = value
 		case one.Secret:
-			text, err := a.secret(one.Label + ": ")
+			text, err := a.secret(oneLine(one.Label) + ": ")
 			if err != nil {
 				return err
 			}
@@ -58,7 +58,7 @@ func (a *app) appSettings(words []string) error {
 			}
 			changes[one.Name] = text
 		default:
-			return fmt.Errorf("%q needs a value, like %s=text", name, one.Name)
+			return fmt.Errorf("%q needs a value, like %s=text", name, oneLine(one.Name))
 		}
 	}
 	if len(changes) > 0 {
@@ -90,13 +90,13 @@ func (a *app) appSettings(words []string) error {
 		if len(one.Choices) > 0 {
 			about += " [" + strings.Join(one.Choices, ", ") + "]"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\n", one.Name, value, about)
+		fmt.Fprintf(table, "%s\t%s\t%s\n", oneLine(one.Name), oneLine(value), oneLine(about))
 	}
 	if err := table.Flush(); err != nil {
 		return err
 	}
 	if site.AppSettings.Waiting {
-		fmt.Fprintf(a.err, "%s goes live once all that is needed is filled in.\n", site.AppSettings.Version)
+		fmt.Fprintf(a.err, "%s goes live once all that is needed is filled in.\n", oneLine(site.AppSettings.Version))
 	}
 	return nil
 }
